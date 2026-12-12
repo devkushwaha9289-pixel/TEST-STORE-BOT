@@ -173,12 +173,20 @@ async def ping():
 # AUTH
 # ============================================================
 def _is_admin_db(con, uid, bot):
+    """Master owners + every owner of this bot + anyone in the admins table."""
     try:
-        from context import MASTER_OWNER_ID
+        from context import MASTER_OWNER_IDS
+        masters = {int(i) for i in MASTER_OWNER_IDS}
     except Exception:
-        MASTER_OWNER_ID = 0
+        masters = set()
     try:
-        if int(uid) == int(MASTER_OWNER_ID) or int(uid) == int(bot.get("owner_id") or 0):
+        owners = set()
+        raw = bot.get("owner_ids")
+        if isinstance(raw, (list, tuple)):
+            owners |= {int(i) for i in raw}
+        if bot.get("owner_id"):
+            owners.add(int(bot.get("owner_id")))
+        if int(uid) in masters or int(uid) in owners:
             return True
     except Exception:
         pass
