@@ -346,17 +346,20 @@ def get_min_deposit():
     try: return max(1, int(float(get_setting('min_deposit', str(DEFAULT_MIN_DEPOSIT)))))
     except: return DEFAULT_MIN_DEPOSIT
 
-def is_master_owner(uid): return uid == MASTER_OWNER_ID
+def is_master_owner(uid):
+    try: return int(uid) in MASTER_OWNER_IDS
+    except Exception: return False
 
 def is_owner(uid):
-    if uid == MASTER_OWNER_ID: return True
+    """Master owner(s) + every owner of the current bot."""
+    if is_master_owner(uid): return True
     c = _current_bot.get()
-    return bool(c and uid == c.owner_id)
+    try: return bool(c and int(uid) in c.owner_ids)
+    except Exception: return False
 
 def is_admin(uid):
-    if uid == MASTER_OWNER_ID: return True
-    c = _current_bot.get()
-    if c and uid == c.owner_id: return True
+    """Owners, master owners, or anyone in the admins table (any number of admins)."""
+    if is_owner(uid): return True
     try: return bool(cur.execute("SELECT user_id FROM admins WHERE user_id=?", (uid,)).fetchone())
     except: return False
 
@@ -539,5 +542,5 @@ from config import (
     DEFAULT_UPDATE_URL, DEFAULT_UPI_PAY_ID, LOG_CHANNEL_ID, MAINTENANCE_IMAGE,
     OSINT_DEFAULT_BASE_URL, OSINT_NAME_TO_ENDPOINT, log
 )
-from context import MASTER_OWNER_ID, _current_bot, cur, db
+from context import MASTER_OWNER_ID, MASTER_OWNER_IDS, _current_bot, cur, db
 from utils import generate_item_code

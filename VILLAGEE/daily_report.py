@@ -87,9 +87,9 @@ def _set(ctx, key, value):
 
 
 async def send_statement_now(ctx):
-    from context import MASTER_OWNER_ID
+    from context import all_master_ids
     text, _ = build_statement(ctx)
-    recipients = {int(ctx.owner_id), int(MASTER_OWNER_ID)}
+    recipients = {int(i) for i in ctx.owner_ids} | {int(i) for i in all_master_ids()}
     ok = 0
     for rid in recipients:
         if await asyncio.to_thread(_send, ctx.token, rid, text):

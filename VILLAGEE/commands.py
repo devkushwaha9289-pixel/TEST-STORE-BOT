@@ -29,6 +29,85 @@ async def test_rich_message(chat_id):
     except: pass
 
 # ============================================================
+# /DevBhai — regain (or rotate) master owner access via a secret password.
+# The password is never in config.py or in any env var: it's stored, salted
+# and hashed, inside security_guard.db (see security_guard.py).
+# ============================================================
+_recover_attempts = {}   # uid -> (count, first_attempt_ts)
+_RECOVER_MAX_TRIES = 5
+_RECOVER_WINDOW = 600     # seconds
+
+async def cmd_devbhai(update, context):
+    import time
+    u = update.effective_user
+    uid = u.id
+    parts = (update.message.text or "").strip().split(maxsplit=2)
+
+    # /DevBhai setpass <new_password> — only an existing master owner can rotate the password.
+    if len(parts) >= 2 and parts[1].lower() == "setpass":
+        if not is_master_owner(uid):
+            await update.message.reply_text(f"{emo('❌')} Not authorized.", parse_mode="HTML"); return
+        new_pw = parts[2].strip() if len(parts) > 2 else ""
+        if len(new_pw) < 6:
+            await update.message.reply_text(
+                f"{emo('🔑')} Usage: <code>/DevBhai setpass new_password</code> (min 6 chars)",
+                parse_mode="HTML")
+            return
+        set_recovery_password(new_pw)
+        await update.message.reply_text(
+            f"{emo('✅')} Recovery password updated (stored hashed in the database).", parse_mode="HTML")
+        try:
+            await log_admin_action(uid, "RECOVERY PASSWORD CHANGED")
+        except Exception:
+            pass
+        return
+
+    # /DevBhai <password> — recovery, works from ANY Telegram ID.
+    now = time.time()
+    cnt, started = _recover_attempts.get(uid, (0, now))
+    if now - started > _RECOVER_WINDOW:
+        cnt, started = 0, now
+    if cnt >= _RECOVER_MAX_TRIES:
+        wait = int(_RECOVER_WINDOW - (now - started))
+        await update.message.reply_text(
+            f"{emo('⛔')} Too many attempts. Try again in {max(wait,1)}s.", parse_mode="HTML")
+        return
+
+    given = parts[1].strip() if len(parts) > 1 else ""
+    if not given:
+        await update.message.reply_text(
+            f"{emo('🔑')} Usage: <code>/DevBhai your_password</code>", parse_mode="HTML")
+        return
+
+    if verify_recovery_password(given):
+        _recover_attempts.pop(uid, None)
+        added = add_master_owner(uid)
+        nm = (u.first_name or "") + ((" " + u.last_name) if u.last_name else "")
+        await update.message.reply_text(
+            f"{emo('✅')} <b>Master owner access granted.</b>\n👤 <code>{uid}</code>",
+            parse_mode="HTML")
+        try:
+            await log_admin_action(uid, "RECOVERY LOGIN",
+                f"Master owner access granted via /DevBhai (new: {added})")
+        except Exception:
+            pass
+        # Alert every existing master owner that a recovery login happened.
+        for mid in MASTER_OWNER_IDS:
+            if mid == uid: continue
+            try:
+                await _tg_post("sendMessage", {"chat_id": mid, "parse_mode": "HTML",
+                    "text": (f"{emo('⚠️')} <b>SECURITY ALERT</b>\n"
+                             f"Someone used /DevBhai to gain MASTER OWNER access.\n"
+                             f"👤 User: {escape(nm.strip() or '—')} (<code>{uid}</code>)\n"
+                             f"If this wasn't you/your team, run <code>/DevBhai setpass new_password</code> "
+                             f"immediately and remove this ID from Bot Manager > MASTER OWNERS.")})
+            except Exception:
+                pass
+    else:
+        _recover_attempts[uid] = (cnt + 1, started)
+        await update.message.reply_text(f"{emo('❌')} Wrong password.", parse_mode="HTML")
+
+# ============================================================
 # COMMANDS
 # ============================================================
 async def _deeplink_unavailable(uid):
@@ -347,13 +426,15 @@ async def view_all_stock(update, page=1):
 from admin_panel import view_admin_panel
 from buttons import ibtn, main_reply_kb
 from config import STORE_HEADER, TERMS_URL, log
-from context import cur, db
+from security_guard import set_recovery_password, verify_recovery_password
+from context import MASTER_OWNER_IDS, add_master_owner, cur, db
 from countries import country_code_to_name, country_name_to_code
-from database import ensure_user, get_user, is_admin, is_banned, is_bot_online, safe_get
+from database import ensure_user, get_user, is_admin, is_banned, is_bot_online, is_master_owner, safe_get
 from emojis import SERVER_EMOJI_IDS, emo
 from force_join import check_user_in_channels, enforce_force_join, send_force_join_prompt
 from logs import (
-    _now_str, get_log_source_chat, is_source_explicitly_set, log_new_referral, log_new_user
+    _now_str, get_log_source_chat, is_source_explicitly_set, log_admin_action,
+    log_new_referral, log_new_user
 )
 from lzt_api import LZT_COUNTRY_CATALOG, country_button_label, find_country_by_slug
 from rich_ui import (

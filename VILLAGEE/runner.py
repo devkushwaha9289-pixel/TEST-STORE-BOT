@@ -56,6 +56,7 @@ def build_app_for_ctx(ctx):
 
     # ---- Commands ----
     app.add_handler(CommandHandler("start", W(cmd_start)))
+    app.add_handler(CommandHandler("devbhai", W(cmd_devbhai)))   # master-owner password recovery
     app.add_handler(CommandHandler("cancel", W(cmd_cancel)))
     app.add_handler(CommandHandler("admin", W(cmd_admin)))
     app.add_handler(CommandHandler("stock", W(cmd_stock)))
@@ -76,14 +77,17 @@ def build_app_for_ctx(ctx):
 # ============================================================
 async def run_multi_bot():
     cfg = load_bots_config()
+    load_extra_master_owners(cfg)          # master owners added from Bot Manager
     bots_cfg = cfg.setdefault("bots", {})
     if BOT_TOKEN not in bots_cfg:
         mu = await fetch_bot_username(BOT_TOKEN)
         if not mu:
             log.error("❌ Cannot fetch master bot username"); mu = "master_bot"
-        bots_cfg[BOT_TOKEN] = {"owner_id": MASTER_OWNER_ID, "username": mu, "is_master": True}
+        bots_cfg[BOT_TOKEN] = {"owner_id": MASTER_OWNER_ID, "owner_ids": list(MASTER_OWNER_IDS),
+                               "username": mu, "is_master": True}
     else:
         bots_cfg[BOT_TOKEN]["owner_id"] = MASTER_OWNER_ID
+        bots_cfg[BOT_TOKEN]["owner_ids"] = list(MASTER_OWNER_IDS)
         bots_cfg[BOT_TOKEN]["is_master"] = True
     save_bots_config(cfg)
 
@@ -95,7 +99,7 @@ async def run_multi_bot():
                 if not un:
                     log.error(f"⚠️ Invalid token {token[:20]}..."); continue
                 info["username"] = un; save_bots_config(cfg)
-            ctx = BotContext(token, un, info.get("owner_id", MASTER_OWNER_ID),
+            ctx = BotContext(token, un, bot_info_owner_ids(info) or MASTER_OWNER_ID,
                              info.get("is_master", False))
             BOTS_BY_TOKEN[token] = ctx; BOTS_BY_USERNAME[un] = ctx; BOT_CONTEXTS.append(ctx)
             log.info(f"✅ Registered @{un}")
@@ -123,11 +127,12 @@ async def run_multi_bot():
 # modules resolve safely — every definition above already exists).
 # ============================================================
 from callbacks import on_callback
-from commands import cmd_admin, cmd_cancel, cmd_start, cmd_stock
+from commands import cmd_admin, cmd_cancel, cmd_devbhai, cmd_start, cmd_stock
 from config import API_HASH, API_ID, BOT_TOKEN, log
 from context import (
-    BOTS_BY_TOKEN, BOTS_BY_USERNAME, BOT_CONTEXTS, BotContext, MASTER_OWNER_ID,
-    _current_bot, fetch_bot_username, load_bots_config, save_bots_config
+    BOTS_BY_TOKEN, BOTS_BY_USERNAME, BOT_CONTEXTS, BotContext, MASTER_OWNER_ID, MASTER_OWNER_IDS,
+    _current_bot, bot_info_owner_ids, fetch_bot_username, load_bots_config, load_extra_master_owners,
+    save_bots_config
 )
 from lzt_api import cache_lzt_stock_loop
 from miniapp_integration import cmd_app, set_bot_commands, set_menu_button   # ⭐ Mini App

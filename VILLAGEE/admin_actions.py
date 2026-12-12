@@ -487,6 +487,37 @@ async def handle_admin_action(update, context):
         await q.message.reply_text(f"{emo('➕')} Send bot token:", parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([[ibtn("CANCEL","cancel",emoji="🚫",style="danger")]])); return
     if data.startswith("adm_bot_view|"): await view_bot_detail(update, data.split("|", 1)[1]); return
+    if data.startswith("adm_bot_owners|"): await view_bot_owners(update, data.split("|", 1)[1]); return
+    if data.startswith("adm_bot_addowner|"):
+        if not is_master_owner(uid): return
+        tp = data.split("|", 1)[1]
+        ft = next((tk for tk in load_bots_config().get("bots", {}) if tk.startswith(tp)), None)
+        if not ft: return
+        temp_data[uid] = {'admin_action': 'adm_bot_addowner', 'owner_bot_token': ft}
+        await q.message.reply_text(f"{emo('➕')} Send new OWNER ID (1 or more, space/comma separated):", parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[ibtn("CANCEL","cancel",emoji="🚫",style="danger")]])); return
+    if data.startswith("adm_bot_rmowner|"):
+        if not is_master_owner(uid): return
+        _, tp, who = data.split("|", 2)
+        ft = next((tk for tk in load_bots_config().get("bots", {}) if tk.startswith(tp)), None)
+        ok, msg = remove_bot_owner(ft, who) if ft else (False, "Not found")
+        try: await q.answer(f"{'✅' if ok else '❌'} {msg}", show_alert=True)
+        except: pass
+        if ok: await view_bot_owners(update, tp)
+        return
+    if data == "adm_master_menu": await view_master_owners(update); return
+    if data == "adm_master_add":
+        if not is_master_owner(uid): return
+        temp_data[uid] = {'admin_action': 'adm_master_add'}
+        await q.message.reply_text(f"{emo('➕')} Send MASTER OWNER ID (1 or more):", parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[ibtn("CANCEL","cancel",emoji="🚫",style="danger")]])); return
+    if data.startswith("adm_master_rm|"):
+        if not is_master_owner(uid): return
+        ok = remove_master_owner(data.split("|", 1)[1])
+        try: await q.answer("✅ Removed" if ok else "❌ Can't remove (ENV owner / not found)", show_alert=True)
+        except: pass
+        if ok: await view_master_owners(update)
+        return
     if data.startswith("adm_bot_stop|"):
         if not is_master_owner(uid): return
         ok, msg = await stop_bot_by_token_prefix(data.split("|", 1)[1])
@@ -1222,7 +1253,7 @@ from admin_panel import (
 from backup import create_backup, create_full_backup_zip
 from bot_manager import (
     remove_bot_by_token_prefix, start_bot_by_token_prefix, stop_bot_by_token_prefix,
-    view_bot_detail, view_bot_manager
+    view_bot_detail, view_bot_manager, view_bot_owners, view_master_owners
 )
 from broadcast import (
     bcast_btn_action_kb, bcast_btn_type_kb, bcast_color_kb, bcast_position_kb, do_broadcast,
@@ -1231,7 +1262,9 @@ from broadcast import (
 from buttons import category_select_kb, ibtn
 from commands import test_rich_message
 from config import DAYBREAK_OPTIONS, FAMPAY_SENDER, IMAP_PORT, IMAP_SERVER, log
-from context import BOT_CONTEXTS, cur, current_bot_username, db
+from context import (
+    BOT_CONTEXTS, cur, current_bot_username, db, load_bots_config, remove_bot_owner, remove_master_owner
+)
 from database import (
     get_admins, get_manual_upi_id, get_setting, is_admin,
     get_fampay_upi_id, get_paytm_upi_id, get_paytm_mid, set_global_payment_setting, is_bot_online, is_buy1_online,

@@ -18,20 +18,23 @@ async def view_bot_manager(update):
     cfg = load_bots_config(); bots = cfg.get("bots", {})
     table = [["#","🤖 BOT","👤 OWNER","⚡ STATUS"]]; rows_btns = []
     for i, (tk, info) in enumerate(bots.items(), 1):
-        un = info.get("username", "unknown"); ow = info.get("owner_id", "—")
+        un = info.get("username", "unknown")
+        oids = MASTER_OWNER_IDS if info.get("is_master") else bot_info_owner_ids(info)
+        ow = ", ".join(str(x) for x in oids) or "—"
         is_m = info.get("is_master", False)
         ctx = BOTS_BY_USERNAME.get(un)
         st = "🟢 ON" if ctx and ctx.started else "🔴 OFF"
         if is_m: st = "👑 MASTER"
-        table.append([str(i), f"@{un}"[:24], str(ow), st])
-        rows_btns.append([ibtn(f"@{un} ({ow})", f"adm_bot_view|{tk[:15]}", emoji="🤖", style="primary")])
+        table.append([str(i), f"@{un}"[:24], ow, st])
+        rows_btns.append([ibtn(f"@{un} ({len(oids)} owner{'s' if len(oids) != 1 else ''})", f"adm_bot_view|{tk[:15]}", emoji="🤖", style="primary")])
     if not table[1:]: table.append(["—","—","—","—"])
-    kbr = [[ibtn("➕ ADD","adm_bot_add",emoji="➕",style="success")]]
+    kbr = [[ibtn("➕ ADD","adm_bot_add",emoji="➕",style="success"),
+            ibtn("👑 MASTER OWNERS","adm_master_menu",emoji="👑",style="danger")]]
     if rows_btns: kbr.extend(rows_btns[:10])
     kbr.append([ibtn("🔄 Refresh","adm_bots_menu",emoji="🔄",style="primary")])
     kbr.append([ibtn("BACK","admin_panel",emoji="🔙",style="primary")])
     await send_rich_async(uid, [make_heading("🤖 BOT MANAGER", 2),
-        make_paragraph(f"👑 Master: {MASTER_OWNER_ID}"),
+        make_paragraph("👑 Master: " + ", ".join(str(x) for x in MASTER_OWNER_IDS)),
         make_paragraph(f"🤖 Bots: {len(bots)}"),
         make_table(table)],
         reply_markup=InlineKeyboardMarkup(kbr).to_dict(),
@@ -53,7 +56,7 @@ async def handle_add_bot_token(update, context, token):
     if uname in BOTS_BY_USERNAME:
         await update.message.reply_text(f"{emo('⚠️')} Already running.", parse_mode="HTML"); return
     temp_data[uid] = {'admin_action': 'adm_bot_add_owner', 'new_bot_token': token, 'new_bot_username': uname}
-    await update.message.reply_text(f"{emo('✅')} <b>@{escape(uname)}</b>\n\n{emo('📝')} Send OWNER ID:",
+    await update.message.reply_text(f"{emo('✅')} <b>@{escape(uname)}</b>\n\n{emo('📝')} Send OWNER ID (1 or more, space/comma separated):",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[ibtn("CANCEL","cancel",emoji="🚫",style="danger")]]))
 
 async def handle_add_bot_owner(update, context, owner_text):
@@ -62,15 +65,17 @@ async def handle_add_bot_owner(update, context, owner_text):
     state = temp_data.get(uid, {})
     token = state.get('new_bot_token'); uname = state.get('new_bot_username')
     if not token or not uname: temp_data.pop(uid, None); return
-    try: owner_id = int(re.sub(r'[^\d]', '', owner_text))
-    except:
-        await update.message.reply_text(f"{emo('❌')} Invalid ID.", parse_mode="HTML"); return
+    owner_ids = parse_ids(owner_text)
+    if not owner_ids:
+        await update.message.reply_text(f"{emo('❌')} Invalid ID. You can send several (space/comma separated).", parse_mode="HTML"); return
+    owner_id = owner_ids[0]
     cfg = load_bots_config()
-    cfg.setdefault("bots", {})[token] = {"owner_id": owner_id, "username": uname, "is_master": False}
+    cfg.setdefault("bots", {})[token] = {"owner_id": owner_id, "owner_ids": owner_ids,
+                                         "username": uname, "is_master": False}
     save_bots_config(cfg); temp_data.pop(uid, None)
     await update.message.reply_text(f"{emo('⏳')} Starting @{escape(uname)}...", parse_mode="HTML")
     try:
-        ctx = BotContext(token, uname, owner_id, is_master=False)
+        ctx = BotContext(token, uname, owner_ids, is_master=False)
         BOTS_BY_TOKEN[token] = ctx; BOTS_BY_USERNAME[uname] = ctx; BOT_CONTEXTS.append(ctx)
         await ctx.start()
         await update.message.reply_text(f"{emo('✅')} <b>Started!</b>\n🤖 @{escape(uname)}\n👤 <code>{owner_id}</code>",
@@ -89,18 +94,21 @@ async def view_bot_detail(update, tp):
         except: pass
         return
     info = cfg["bots"][ft]; un = info.get("username","unknown")
-    ow = info.get("owner_id","—"); is_m = info.get("is_master", False)
+    is_m = info.get("is_master", False)
+    oids = list(MASTER_OWNER_IDS) if is_m else bot_info_owner_ids(info)
+    ow = ", ".join(str(x) for x in oids) or "—"
     ctx = BOTS_BY_USERNAME.get(un)
     st = "🟢 RUNNING" if ctx and ctx.started else "🔴 STOPPED"
     if is_m: st = "👑 MASTER"
     kbr = [
+        [ibtn("👤 OWNERS","adm_bot_owners|"+ft[:15],emoji="👤",style="primary")],
         [ibtn("🛑 STOP","adm_bot_stop|"+ft[:15],emoji="🛑",style="danger")],
         [ibtn("▶️ START","adm_bot_start|"+ft[:15],emoji="▶️",style="success")],
         [ibtn("🗑️ REMOVE","adm_bot_remove_ask|"+ft[:15],emoji="🗑️",style="danger")],
         [ibtn("BACK","adm_bots_menu",emoji="🔙",style="primary")]]
     if is_m: kbr = [[ibtn("BACK","adm_bots_menu",emoji="🔙",style="primary")]]
     await send_rich_async(uid, [make_heading(f"🤖 @{un}", 2),
-        make_table([["ℹ️ INFO","📋 VALUE"],["🤖", f"@{un}"],["👤 Owner", str(ow)],
+        make_table([["ℹ️ INFO","📋 VALUE"],["🤖", f"@{un}"],["👤 Owners", str(ow)],
                     ["👑 Master", "YES" if is_m else "NO"],["⚡ Status", st]])],
         reply_markup=InlineKeyboardMarkup(kbr).to_dict(),
         fallback_text=f"@{un} | {st}", edit_query=_edit_query_of(update))
@@ -124,7 +132,7 @@ async def start_bot_by_token_prefix(tp):
     ctx = BOTS_BY_USERNAME.get(un)
     if not ctx:
         try:
-            ctx = BotContext(ft, un, info.get("owner_id",0), info.get("is_master",False))
+            ctx = BotContext(ft, un, bot_info_owner_ids(info) or info.get("owner_id",0), info.get("is_master",False))
             BOTS_BY_TOKEN[ft] = ctx; BOTS_BY_USERNAME[un] = ctx; BOT_CONTEXTS.append(ctx)
         except Exception as e: return False, str(e)
     if ctx.started: return False, "Already running"
@@ -149,14 +157,92 @@ async def remove_bot_by_token_prefix(tp):
 
 
 # ============================================================
+# MULTI OWNER MANAGEMENT (master owner only)
+# ============================================================
+def _find_token(tp):
+    cfg = load_bots_config()
+    return next((tk for tk in cfg.get("bots", {}) if tk.startswith(tp)), None), cfg
+
+async def view_bot_owners(update, tp):
+    uid = update.effective_user.id
+    if not is_master_owner(uid): return
+    ft, cfg = _find_token(tp)
+    if not ft:
+        try: await update.callback_query.answer("Not found", show_alert=True)
+        except: pass
+        return
+    info = cfg["bots"][ft]; un = info.get("username", "unknown")
+    if info.get("is_master"):
+        await view_master_owners(update); return
+    oids = bot_info_owner_ids(info)
+    table = [["#", "👤 OWNER ID"]] + [[str(i), str(o)] for i, o in enumerate(oids, 1)]
+    kbr = [[ibtn("➕ ADD OWNER", "adm_bot_addowner|" + ft[:15], emoji="➕", style="success")]]
+    for o in oids:
+        kbr.append([ibtn(f"➖ REMOVE {o}", f"adm_bot_rmowner|{ft[:15]}|{o}", emoji="🗑️", style="danger")])
+    kbr.append([ibtn("BACK", "adm_bot_view|" + ft[:15], emoji="🔙", style="primary")])
+    await send_rich_async(uid, [make_heading(f"👤 OWNERS — @{un}", 2), make_paragraph(f"Total: {len(oids)}"),
+                                make_table(table)],
+        reply_markup=InlineKeyboardMarkup(kbr).to_dict(),
+        fallback_text=f"@{un} owners: {', '.join(map(str, oids))}", edit_query=_edit_query_of(update))
+
+async def handle_add_extra_bot_owner(update, context, text):
+    uid = update.effective_user.id
+    if not is_master_owner(uid): return
+    state = temp_data.get(uid, {}); token = state.get("owner_bot_token")
+    ids = parse_ids(text)
+    if not token or not ids:
+        await update.message.reply_text(f"{emo('❌')} Invalid ID.", parse_mode="HTML"); return
+    done, skipped = [], []
+    for i in ids:
+        ok, _m = add_bot_owner(token, i)
+        (done if ok else skipped).append(i)
+    temp_data.pop(uid, None)
+    msg = f"{emo('✅')} Owner(s) added: " + (", ".join(f"<code>{i}</code>" for i in done) or "—")
+    if skipped: msg += "\n⚠️ Already owner: " + ", ".join(f"<code>{i}</code>" for i in skipped)
+    await update.message.reply_text(msg, parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[ibtn("OWNERS", "adm_bot_owners|" + token[:15], emoji="👤", style="primary")]]))
+
+async def view_master_owners(update):
+    uid = update.effective_user.id
+    if not is_master_owner(uid): return
+    table = [["#", "👑 MASTER OWNER", "SOURCE"]]
+    kbr = [[ibtn("➕ ADD MASTER OWNER", "adm_master_add", emoji="➕", style="success")]]
+    for i, o in enumerate(MASTER_OWNER_IDS, 1):
+        from_env = is_permanent_master_owner(o)
+        table.append([str(i), str(o), "PERMANENT" if from_env else "ADDED"])
+        if not from_env:
+            kbr.append([ibtn(f"➖ REMOVE {o}", f"adm_master_rm|{o}", emoji="🗑️", style="danger")])
+    kbr.append([ibtn("BACK", "adm_bots_menu", emoji="🔙", style="primary")])
+    await send_rich_async(uid, [make_heading("👑 MASTER OWNERS", 2),
+        make_paragraph("Master owners control every bot. PERMANENT ones are hardcoded in context.py (PERMANENT_OWNER_IDS) or set as config.py's MASTER_OWNER_ID, and can't be removed here."),
+        make_table(table)],
+        reply_markup=InlineKeyboardMarkup(kbr).to_dict(),
+        fallback_text="MASTER OWNERS: " + ", ".join(map(str, MASTER_OWNER_IDS)), edit_query=_edit_query_of(update))
+
+async def handle_add_master_owner(update, context, text):
+    uid = update.effective_user.id
+    if not is_master_owner(uid): return
+    ids = parse_ids(text)
+    if not ids:
+        await update.message.reply_text(f"{emo('❌')} Invalid ID.", parse_mode="HTML"); return
+    added = [i for i in ids if add_master_owner(i)]
+    temp_data.pop(uid, None)
+    await update.message.reply_text(
+        f"{emo('✅')} Master owner(s) added: " + (", ".join(f"<code>{i}</code>" for i in added) or "— (already master)"),
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[ibtn("MASTER OWNERS", "adm_master_menu", emoji="👑", style="danger")]]))
+
+
+# ============================================================
 # CROSS-MODULE IMPORTS (kept at bottom so circular references between
 # modules resolve safely — every definition above already exists).
 # ============================================================
 from buttons import ibtn
 from config import log
 from context import (
-    BOTS_BY_TOKEN, BOTS_BY_USERNAME, BOT_CONTEXTS, BotContext, MASTER_OWNER_ID,
-    fetch_bot_username, load_bots_config, save_bots_config
+    BOTS_BY_TOKEN, BOTS_BY_USERNAME, BOT_CONTEXTS, BotContext, MASTER_OWNER_ID, MASTER_OWNER_IDS,
+    add_bot_owner, add_master_owner, bot_info_owner_ids, fetch_bot_username, is_permanent_master_owner,
+    load_bots_config, parse_ids, save_bots_config
 )
 from database import is_master_owner
 from emojis import emo

@@ -297,6 +297,8 @@ async def handle_admin_text(update, context):
 
     if act == 'adm_bot_add_token': await handle_add_bot_token(update, context, text); return
     if act == 'adm_bot_add_owner': await handle_add_bot_owner(update, context, text); return
+    if act == 'adm_bot_addowner': await handle_add_extra_bot_owner(update, context, text); return
+    if act == 'adm_master_add': await handle_add_master_owner(update, context, text); return
     if act == 'userlog_set':
         try: cid = int(re.sub(r'[^\-\d]', '', text.strip()))
         except:
@@ -686,10 +688,14 @@ async def handle_admin_text(update, context):
     if act == 'add_admin_id':
         if not is_owner(uid): return
         try:
-            tu = int(text.strip())
-            cur.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (tu,)); db.commit()
-            await msg.reply_text(f"{emo('✅')} Admin <code>{tu}</code>", parse_mode="HTML")
-        except: await msg.reply_text(f"{emo('❌')} Invalid.", parse_mode="HTML")
+            ids = parse_ids(text)                      # one or many IDs (space / comma / new line)
+            if not ids: raise ValueError("no ids")
+            for tu in ids:
+                cur.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (tu,))
+            db.commit()
+            await msg.reply_text(f"{emo('✅')} Admin(s) added: " + ", ".join(f"<code>{i}</code>" for i in ids),
+                                 parse_mode="HTML")
+        except: await msg.reply_text(f"{emo('❌')} Invalid. Send one or more numeric Telegram IDs.", parse_mode="HTML")
         temp_data.pop(uid, None); return
 
     if act == 'addstock_phone':
@@ -801,11 +807,13 @@ async def handle_admin_text(update, context):
 # modules resolve safely — every definition above already exists).
 # ============================================================
 from admin_panel import process_admin_balance, show_user_info_by_id
-from bot_manager import handle_add_bot_owner, handle_add_bot_token
+from bot_manager import (
+    handle_add_bot_owner, handle_add_bot_token, handle_add_extra_bot_owner, handle_add_master_owner
+)
 from broadcast import bcast_btn_action_kb, bcast_media_menu_kb
 from buttons import BTN_CANCEL, ibtn, main_reply_kb
 from config import API_HASH, API_ID, DAYBREAK_OPTIONS, log, now_ist
-from context import cur, current_ctx, db
+from context import cur, current_ctx, db, parse_ids
 from countries import get_country_info
 from database import is_owner, set_global_payment_setting, set_setting, update_balance
 from emojis import auto_premium, emo

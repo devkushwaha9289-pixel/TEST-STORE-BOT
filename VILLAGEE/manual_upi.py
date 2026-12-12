@@ -170,20 +170,7 @@ async def _submit_manual_upi_to_owner(uid):
          ibtn("💰 CHANGE AMOUNT", f"manup_amount|{oid}", emoji="💰", style="primary")],
     ])
 
-    owner_id = current_owner_id()
-    sent = False
-    if proof_file_id:
-        try:
-            await _deliver_rich_photo_to_target(owner_id, proof_file_id, blocks, fb, kb.to_dict())
-            sent = True
-        except Exception as e:
-            log.error(f"manual_upi owner photo delivery: {e}")
-    if not sent:
-        try:
-            await send_rich_async(owner_id, blocks, reply_markup=kb.to_dict(),
-                                  fallback_text=fb, show_placeholder=False)
-        except Exception as e:
-            log.error(f"manual_upi owner rich delivery: {e}")
+    await _notify_owners(blocks, fb, kb, proof_file_id)
 
     # Notify user
     try:
@@ -272,7 +259,6 @@ async def reshow_manual_upi_request(oid):
         pr = cur.execute("SELECT proof_file_id FROM manual_upi_orders WHERE order_id=?", (oid,)).fetchone()
         if pr: proof_file_id = pr["proof_file_id"]
     except: pass
-    owner_id = current_owner_id()
     rows = [
         ["ℹ️ INFO", "📋 DETAIL"],
         ["👤 Name", nm],
@@ -293,17 +279,7 @@ async def reshow_manual_upi_request(oid):
         [ibtn("❌ REJECT", f"manup_reject|{oid}", emoji="❌", style="danger"),
          ibtn("💰 CHANGE AMOUNT", f"manup_amount|{oid}", emoji="💰", style="primary")],
     ])
-    sent = False
-    if proof_file_id:
-        try:
-            await _deliver_rich_photo_to_target(owner_id, proof_file_id, blocks, fb, kb.to_dict())
-            sent = True
-        except: pass
-    if not sent:
-        try:
-            await send_rich_async(owner_id, blocks, reply_markup=kb.to_dict(),
-                                  fallback_text=fb, show_placeholder=False)
-        except: pass
+    await _notify_owners(blocks, fb, kb, proof_file_id)
 
 async def submit_manual_upi_from_miniapp(uid, oid, utr):
     """Submit a Mini App manual-UPI UTR into the normal owner approval flow."""
@@ -337,7 +313,6 @@ async def submit_manual_upi_from_miniapp(uid, oid, utr):
     nm = _full_name(r["first_name"] if r else "—", r["last_name"] if r else "")
     un = f"@{r['username']}" if r and r["username"] else "—"
     amount = int(row["amount"])
-    owner_id = current_owner_id()
     rows = [
         ["ℹ️ INFO", "📋 DETAIL"],
         ["👤 Name", nm], ["🆔 User", str(uid)], ["🔗 Username", un],
@@ -351,8 +326,7 @@ async def submit_manual_upi_from_miniapp(uid, oid, utr):
         [ibtn("❌ REJECT", f"manup_reject|{oid}", emoji="❌", style="danger"),
          ibtn("💰 CHANGE AMOUNT", f"manup_amount|{oid}", emoji="💰", style="primary")],
     ])
-    await send_rich_async(owner_id, blocks, reply_markup=kb.to_dict(),
-                          fallback_text=fb, show_placeholder=False)
+    await _notify_owners(blocks, fb, kb)
     try:
         await _tg_post("sendMessage", {
             "chat_id": uid, "parse_mode": "HTML",
@@ -386,13 +360,32 @@ async def handle_manual_upi_owner_text(update, context):
         return
 
 
+async def _notify_owners(blocks, fb, kb, proof_file_id=None):
+    """Send the approval card (with APPROVE/REJECT buttons) to EVERY owner of this bot."""
+    for owner_id in current_owner_ids():
+        sent = False
+        if proof_file_id:
+            try:
+                await _deliver_rich_photo_to_target(owner_id, proof_file_id, blocks, fb, kb.to_dict())
+                sent = True
+            except Exception as e:
+                log.error(f"manual_upi owner photo delivery ({owner_id}): {e}")
+        if not sent:
+            try:
+                await send_rich_async(owner_id, blocks, reply_markup=kb.to_dict(),
+                                      fallback_text=fb, show_placeholder=False)
+            except Exception as e:
+                log.error(f"manual_upi owner rich delivery ({owner_id}): {e}")
+
+
+
 # ============================================================
 # CROSS-MODULE IMPORTS (kept at bottom so circular references between
 # modules resolve safely — every definition above already exists).
 # ============================================================
 from buttons import BTN_CANCEL, ibtn, main_reply_kb
 from config import UPI_MERCHANT_NAME, log
-from context import cur, current_owner_id, db
+from context import cur, current_owner_id, current_owner_ids, db
 from database import get_contact_1, get_manual_upi_id, get_rate, update_balance
 from emojis import emo
 from history import record_balance_history

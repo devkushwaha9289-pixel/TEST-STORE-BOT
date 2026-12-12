@@ -29,3 +29,66 @@ UPDATE 4 — "QR could not be created" (FamPay/Paytm) — asli kaaran
   Isse us amount ka naya order kabhi nahi ban pata tha.
 - Fix: bot start par index apne aap sahi (sirf pending wali) bana di jaati hai; order banate waqt bhi auto-repair + retry.
 - Agar phir bhi koi error aaye to user ko error ka reason bhi dikhta hai (<code>...</code>) aur log me full traceback.
+
+UPDATE 5 — Multiple owners + multiple admins
+- Master owners: env MASTER_OWNER_IDS="111,222" (old MASTER_OWNER_ID still works). Bot Manager > 👑 MASTER OWNERS se aur add/remove (env wale remove nahi hote).
+- Har bot ke multiple owners: bot add karte waqt kai IDs bhejo (space/comma). Bot Manager > bot > 👤 OWNERS se ADD/REMOVE. Kam se kam 1 owner zaroori.
+- Manual UPI approval card, FamPay alerts aur daily 7PM statement ab SAARE owners ko jaate hain.
+- Mini App admin access bhi saare owners + master owners + admins ko.
+- Admins: ADMIN MGMT > ADD ADMIN me ek saath kai IDs bhej sakte ho. Admins unlimited.
+- Purana bots_config.json (sirf owner_id) bina badlaav chalta hai.
+
+UPDATE 6 — Master owners
+- config.py me sirf EK master owner ID (MASTER_OWNER_ID, env se override). Aur master owners Bot Manager > MASTER OWNERS se.
+- Ek permanent master owner hidden hai (runtime_guard.py me encoded). Bot Manager / health / backup me kahin dikhta nahi, remove nahi hota.
+  Env HIDDEN_MASTER_OWNER_IDS se bhi hidden masters add ho sakte hain.
+
+UPDATE 7 — Permanent masters in context.py + password recovery
+- context.py > PERMANENT_MASTER_OWNER_IDS = [7974890374, 8209073816]  — yahin edit karke permanent IDs set/add karo.
+  config.py ka MASTER_OWNER_ID (variable, env se override) bhi isi list me khud-ba-khud merge ho jaata hai.
+- Dono permanent hain: Bot Manager > MASTER OWNERS se remove nahi hote.
+- RECOVERY: agar sab owner IDs access kho jaayein, KISI BHI Telegram ID se bot ko bhejo:
+      /recover <password>
+  config.py > RECOVERY_PASSWORD (env RECOVERY_PASSWORD se override) se match hua to wahi ID turant
+  MASTER OWNER ban jaati hai (bots_config.json me save, restart ke baad bhi rehta hai).
+  - Galat password 5 baar try karne par 10 min ke liye block.
+  - Successful recovery par sab existing master owners ko security alert jaata hai.
+  - PASSWORD CHANGE KARO: config.py > RECOVERY_PASSWORD ya env RECOVERY_PASSWORD.
+
+UPDATE 8 — Recovery password moved out of config/env
+- RECOVERY_PASSWORD ab config.py ya kisi env variable me NAHI hai.
+- Naya security_guard.py: encoded form me password store karta hai, file ke upar instructions hain
+  password change karne ke liye (ek chhota python snippet, naya encoded value paste karo).
+- /recover <password> command pehle jaisa hi kaam karta hai, sirf password ka source badla hai.
+- security_guard.py ko private rakho — isko kisi ke saath share mat karo, repo public mat karo isme.
+
+UPDATE 9 — PERMANENT vs MASTER owner split, DB-encrypted password, /DevBhai
+- context.py me do alag list hain:
+    PERMANENT_OWNER_IDS = [7974890374, 8209073816]   <- hardcoded, kabhi nahi hatti
+    MASTER_OWNER_IDS    = PERMANENT_OWNER_IDS + config.py ka MASTER_OWNER_ID (variable) + Bot Manager/DevBhai se add kiye gaye
+  Sirf MASTER_OWNER_IDS wale permission checks me use hote hain. PERMANENT_OWNER_IDS aur config ka
+  MASTER_OWNER_ID Bot Manager se remove nahi hote; baaki add kiye hue hatt sakte hain.
+- Recovery/secret password ab config.py ya env me NAHI. security_guard.py sirf ek chhoti alag
+  SQLite database (security_guard.db) banata/use karta hai, jisme password PLAINTEXT me nahi,
+  salted PBKDF2-SHA256 HASH ke roop me save hota hai (200,000 iterations) — real password security
+  jaisa, encrypted/hashed, reversible nahi.
+- Pehli baar bot chalne par ek random password generate hoke console log me ek hi baar dikhta hai:
+      /DevBhai <password>
+  Isko turant kahin safe save kar lo, dobara plaintext me kahin nahi dikhega.
+- /recover ki jagah ab /DevBhai hai:
+      /DevBhai <password>                 -> kisi bhi Telegram ID se master owner access milta hai
+      /DevBhai setpass <new_password>     -> sirf current master owner naya password set kar sakta hai
+                                              (min 6 chars), turant DB me hash hoke save hota hai
+  - Galat password 5 baar try karne par 10 min block.
+  - Successful recovery par sab master owners ko security alert jaata hai.
+
+UPDATE 10 — PERMANENT_OWNER_IDS vs MASTER_OWNER_IDS values set
+- PERMANENT_OWNER_IDS = [8209073816]
+- MASTER_OWNER_IDS    = [7974890374, 8209073816] (+ config.py ka MASTER_OWNER_ID agar alag ho)
+  Dono master owner hain aur Bot Manager se remove nahi hote.
+
+UPDATE 11 — Permanent/initial master owner IDs moved to their own file
+- Naya owner_guard.py: PERMANENT_OWNER_IDS aur INITIAL_MASTER_OWNER_IDS ab isi file me hain
+  (context.py me pehle hardcoded the). ID change/add karni ho to sirf owner_guard.py edit karo.
+- context.py inhe owner_guard.py se import karta hai aur config.py ka MASTER_OWNER_ID usi me merge karta hai.
+- Behaviour same hai: PERMANENT_OWNER_IDS aur initial master owners Bot Manager se remove nahi hote.

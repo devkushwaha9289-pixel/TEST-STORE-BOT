@@ -497,11 +497,12 @@ def _find_matching_pending_order_by_amount(amount: float):
 # ALERTS
 # ============================================================
 async def _send_to_owner_and_logs(blocks, fallback_text, reply_markup=None):
-    try:
-        await _deliver_rich_to_target(current_owner_id(), blocks, fallback_text,
-                                       reply_markup=reply_markup)
-    except Exception as e:
-        log.warning(f"owner alert failed: {e}")
+    for _oid in current_owner_ids():          # every owner gets the alert
+        try:
+            await _deliver_rich_to_target(_oid, blocks, fallback_text,
+                                           reply_markup=reply_markup)
+        except Exception as e:
+            log.warning(f"owner alert failed ({_oid}): {e}")
     try:
         await _send_log_rich(blocks, fallback_text, reply_markup=reply_markup)
     except Exception as e:
@@ -912,7 +913,7 @@ from buttons import ibtn
 from config import (
     FAMPAY_SENDER, IMAP_POLL_INTERVAL, IMAP_PORT, IMAP_SERVER, IST, log
 )
-from context import cur, current_bot_username, current_owner_id, db
+from context import cur, current_bot_username, current_owner_id, current_owner_ids, db
 from database import (
     get_contact_1, get_setting, get_support_url, is_gmail_verify_enabled
 )
