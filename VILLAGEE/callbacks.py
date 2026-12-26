@@ -14,8 +14,8 @@ from telegram import InlineKeyboardMarkup
 def _late_answer(data):
     """Buttons whose handler may show an alert (must be the FIRST q.answer)."""
     return (data in ("noop", "wa_notify", "verify_join", "osint_show_docs", "dep_upi", "dep_paytm",
-                     "dep_manual_upi", "bc_done", "lzt_all_countries", "lzt_refresh")
-            or data.startswith(("itx", "lzt_", "flt_chg|", "s1k|", "pkp_", "mkp_", "kp_", "bc_", "adm_", "manup_", "oakp_", "dep_acc|", "dep_rej|")))
+                     "dep_manual_upi", "bc_done", "lzt_all_countries", "lzt_refresh", "my_api_keys")
+            or data.startswith(("itx", "lzt_", "flt_chg|", "s1k|", "pkp_", "mkp_", "kp_", "bc_", "adm_", "manup_", "oakp_", "dep_acc|", "dep_rej|", "srv3cat:")))
 
 
 def _recover_keypad_state(q, uid, step):
@@ -268,6 +268,11 @@ async def _on_callback_impl(update, context):
     if data.startswith("srv2:"):
         await view_server_section(update, "srv2", data.split(":", 1)[1], 1); return
     if data.startswith("srv3:"): await view_server3_section(update, data.split(":", 1)[1]); return
+    if data.startswith("srv3cat:"):
+        try: await view_server3_api_category(update, int(data.split(":", 1)[1]))
+        except Exception: pass
+        return
+    if data == "my_api_keys": await view_my_api_keys(update); return
     if data.startswith("srvwa:"): await view_server_section(update, "srvwa", data.split(":", 1)[1], 1); return
     if data.startswith("cnt:"):
         p = data.split(":", 3)
@@ -557,7 +562,7 @@ from lzt_api import (
     LZT_COUNTRY_CATALOG, _safe_daybreak, get_filter_key, get_user_filters, set_user_daybreak
 )
 from manual_upi import show_manual_upi_qr
-from osint import get_osint_docs_file_id
+from osint import get_osint_docs_file_id, view_my_api_keys
 from payments import handle_upi_check, handle_utr_enter, keypad_kb, show_upi_qr
 from paytm import handle_paytm_check, show_paytm_qr
 from rich_ui import _tg_post
@@ -567,7 +572,10 @@ from server2 import (
     process_purchase, view_buy2, view_country_items, view_product_detail,
     view_server_section
 )
-from server3 import process_file_purchase, view_buy3, view_file_product, view_server3_section
+from server3 import (
+    process_file_purchase, view_buy3, view_file_product, view_server3_api_category,
+    view_server3_section
+)
 from state import (
     active_filter_keys, active_lzt_cache_targets, active_orders, clear_user_operations,
     deposit_input, lzt_search_state, manual_upi_owner_state, manual_upi_pending, temp_data,

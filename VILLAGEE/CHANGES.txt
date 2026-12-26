@@ -106,3 +106,23 @@ UPDATE 13 — Itachi Pay + har naye bot ka alag data
   Main bot ke liye env ITACHI_KEY / ITACHI_SECRET bhi chalta hai.
 - Bot Manager > ADD: token > owner > admins > MongoDB URI > Itachi key > secret > support.
 - Naye bot ka data sirf uske apne MongoDB me; main bot ke contacts, log channel, LZT env token, Itachi keys usme nahi jaate.
+
+
+UPDATE — APIs SERVICE (mock/demo API selling) — v28.6
+1. Naya module: api_store.py
+   - 28 built-in mock APIs ka catalog (MOBILE TO PAN, AADHAR TO PAN, PAN TO AADHAR, VEHICLE RC, VOTER, GST, IFSC...).
+   - Bot start hote hi har API ka apna CATEGORY + apna PLAN (product) auto ban jata hai (section = OSINT APIS).
+     Purane non-catalog OSINT APIS items/categories auto OFF ho jaate hain (admin se wapas ON kar sakte ho).
+   - Har API: endpoint (/mobile2pan, /aadhar2pan, ...), price, fields, sample input.
+2. Purchase (bot + Mini App): APIs SERVICE ab MOCK mode me chalta hai — koi external panel/owner-id/secret nahi chahiye.
+   - Buy karte hi local API key milti hai: PREFIX-XXXXXXXX-XXXXXXXX (30 din valid, single-endpoint).
+   - Key + usage URL + expiry chat me aata hai; "MY API KEYS" khad se dobara dekh sakte ho.
+   - Admin > APIs SERVICE: MODE toggle (MOCK / EXTERNAL PANEL) + SYNC API CATALOG button.
+3. Public MOCK API (FastAPI, same PORT):
+   - GET /openapi                       -> usage + catalog
+   - GET /openapi/catalog               -> saari 28 APIs ki list
+   - GET /openapi/<slug>?key=KEY&<param>=<value>   -> JSON mock data (fake/demo data only)
+   - Key check: invalid/expired 401/403, galat endpoint par use 403, unknown API 404. Har call par uses count badhta hai.
+4. UI: "OSINT APIS" section ka naam user ko "APIs SERVICE" dikhta hai (DB section key wahi OSINT APIS hai).
+   Category list -> plan -> BUY NOW -> key. Product page par endpoint, sample input aur example URL dikhta hai.
+5. Data: sab kuch DEMO/MOCK hai, real records nahi.

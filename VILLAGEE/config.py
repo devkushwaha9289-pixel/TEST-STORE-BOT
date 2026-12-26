@@ -118,6 +118,7 @@ LZT_RESET_AUTH_WAIT = float(os.getenv("LZT_RESET_AUTH_WAIT", "2.0"))
 OSINT_DEFAULT_BASE_URL = os.getenv(
     "OSINT_BASE_URL", "https://villagee-sms-apis-shop-store.vercel.app"
 ).rstrip("/")
+PUBLIC_URL_DEFAULT = os.getenv("MINIAPP_URL", "https://test-store-bot-1.onrender.com").rstrip("/")
 OSINT_ADMIN_PATH = "admin-VILLAGEEbhai"
 OSINT_DEFAULT_KEY_DAYS = int(os.getenv("OSINT_DEFAULT_KEY_DAYS", "30"))
 

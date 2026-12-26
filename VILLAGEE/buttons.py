@@ -191,7 +191,7 @@ def server3_kb():
     return InlineKeyboardMarkup([
         [ibtn("PANELS","srv3:PANNELS",emoji="📦",style="primary")],
         [ibtn("SOURCE CODE","srv3:SOURCE CODE",emoji="💻",style="primary")],
-        [ibtn("OSINT APIS","srv3:OSINT APIS",custom_id=SERVER_EMOJI_IDS["osint"],style="primary")],
+        [ibtn("APIs SERVICE","srv3:OSINT APIS",custom_id=SERVER_EMOJI_IDS["osint"],style="primary")],
         [ibtn("MAIN MENU","home",emoji="🔙",style="danger")]])
 
 def whatsapp_kb():

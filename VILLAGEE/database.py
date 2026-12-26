@@ -129,6 +129,13 @@ def _init_schema():
         reject_reason TEXT, owner_msg_id INTEGER DEFAULT 0,
         created_ts REAL, date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS api_keys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE,
+        user_id INTEGER, product_id INTEGER, api_name TEXT, endpoint TEXT,
+        days INTEGER DEFAULT 30, created_ts REAL, expires_ts REAL,
+        active INTEGER DEFAULT 1, uses INTEGER DEFAULT 0, last_used_ts REAL DEFAULT 0,
+        date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
     """)
     db.commit()
     _ensure_col("orders", "section", "TEXT DEFAULT 'SERVER2'")
@@ -201,22 +208,6 @@ def _init_schema():
             cur.execute("INSERT INTO custom_categories (server, name, emoji, sort_order) VALUES (?,?,?,?)",
                         (s[0], s[1], s[2], 0))
         db.commit()
-    if cur.execute("SELECT COUNT(*) FROM custom_categories WHERE server='OSINT APIS'").fetchone()[0] == 0:
-        for o in [("OSINT APIS","NUMBER INFO","📱"),("OSINT APIS","AADHAR INFO","🆔"),
-                  ("OSINT APIS","NAME 2 INFO","👤"),("OSINT APIS","PAN INFO","💳"),
-                  ("OSINT APIS","PAN TO GST","🔗"),("OSINT APIS","GST TO PAN","🔗"),
-                  ("OSINT APIS","AADHAR TO MASKED PAN","💳"),("OSINT APIS","VOTER EPIC TO INFO","🎯"),
-                  ("OSINT APIS","TELEGRAM TO NUMBER","✈️"),("OSINT APIS","PAN NUMBER TO INFO","💳"),
-                  ("OSINT APIS","CNIC TO INFO","🆔"),("OSINT APIS","AADHAR TO FAMILY","👥"),
-                  ("OSINT APIS","RATION TO FAMILY","👥"),("OSINT APIS","AADHAR TO RATION NUMBER","🔗"),
-                  ("OSINT APIS","VEHICLE TO CHALLAN INFO","🚗"),("OSINT APIS","VEHICLE INFO","🚗"),
-                  ("OSINT APIS","VEHICLE TO OWNER MOBILE","📱"),
-                  ("OSINT APIS","IFSC CODE INFO","🏦"),
-                  ("OSINT APIS","ALL LPG GAS INFO","🔥"),
-                  ("OSINT APIS","MOBILE TO RC","🚗")]:
-            cur.execute("INSERT INTO custom_categories (server, name, emoji, sort_order) VALUES (?,?,?,?)",
-                        (o[0], o[1], o[2], 0))
-        db.commit()
     if cur.execute("SELECT COUNT(*) FROM custom_categories WHERE server='WHATSAPP'").fetchone()[0] == 0:
         for w in [("WHATSAPP","WA NORMAL ACCOUNT","✅",1),("WHATSAPP","WA OLD ACCOUNT","✅",2),
                   ("WHATSAPP","WA BUSINESS ACCOUNT","💼",3),("WHATSAPP","WA RARE ACCOUNT","💎",4)]:
@@ -234,15 +225,6 @@ def _init_schema():
                 VALUES (?,?,?,?,?,?)""",
                 (sec, name, price, link, f"Premium {name}", generate_item_code()))
         db.commit()
-    if cur.execute("SELECT COUNT(*) FROM file_products WHERE section='OSINT APIS'").fetchone()[0] == 0:
-        for o in cur.execute("SELECT name FROM custom_categories WHERE server='OSINT APIS'").fetchall():
-            ep = OSINT_NAME_TO_ENDPOINT.get(o["name"], "")
-            cur.execute("""INSERT INTO file_products
-                (section, name, price, file_link, description, item_code, api_endpoint)
-                VALUES (?,?,?,?,?,?,?)""",
-                ("OSINT APIS", o["name"], 300, "", f"{o['name']} API", generate_item_code(), ep))
-        db.commit()
-
     try:
         for name, ep in OSINT_NAME_TO_ENDPOINT.items():
             cur.execute("""UPDATE file_products SET api_endpoint=?
@@ -265,6 +247,7 @@ def _init_schema():
                  ('min_deposit', str(DEFAULT_MIN_DEPOSIT)),('lzt_token',''),
                  ('osint_owner_id',''),('osint_secret_key',''),
                  ('osint_base_url', OSINT_DEFAULT_BASE_URL),('osint_docs_file_id',''),
+                 ('api_store_mode','mock'),('api_base_url',''),
                  ('manual_upi_id', DEFAULT_MANUAL_UPI_ID),('fampay_status','on'),('paytm_status','on'),('manual_upi_status','on')]:
         cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
     db.commit()
@@ -278,6 +261,13 @@ def _init_schema():
         log.warning(f"backfill item_code: {e}")
 
     _purge_legacy_dummy_stock()
+
+    # APIs SERVICE — auto build categories + plans from the mock API catalog
+    try:
+        from api_store import sync_api_catalog
+        sync_api_catalog()
+    except Exception as e:
+        log.warning(f"api catalog sync: {e}")
 
 
 # ============================================================

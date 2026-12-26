@@ -270,6 +270,24 @@ async def handle_admin_action(update, context):
         try: await q.answer("✅ Token cleared", show_alert=True)
         except: pass
         await view_admin_osint_settings(update); return
+    if data == "adm_osint_toggle_mode":
+        cur_mode = (get_setting('api_store_mode', 'mock') or 'mock').strip().lower()
+        new_mode = 'external' if cur_mode != 'external' else 'mock'
+        set_setting('api_store_mode', new_mode)
+        try:
+            await q.answer("Mode: " + ("MOCK / DEMO" if new_mode == 'mock' else "EXTERNAL PANEL"),
+                           show_alert=True)
+        except: pass
+        await view_admin_osint_settings(update); return
+    if data == "adm_osint_sync_catalog":
+        try:
+            sync_api_catalog()
+            msg = "✅ API catalog synced"
+        except Exception as e:
+            msg = f"❌ Sync failed: {str(e)[:80]}"
+        try: await q.answer(msg, show_alert=True)
+        except: pass
+        await view_admin_osint_settings(update); return
 
     # ---------- ZIP staging callbacks ----------
     if data.startswith("zip_price_set|"):
@@ -1283,7 +1301,7 @@ from lzt_api import clear_lzt_cache
 from manual_upi import complete_manual_upi_order, reject_manual_upi_order, reshow_manual_upi_request
 from osint import (
     get_osint_base_url, get_osint_docs_file_id, osint_admin_login, osint_clear_cached_token,
-    view_admin_osint_settings
+    sync_api_catalog, view_admin_osint_settings
 )
 from payments import keypad_kb, process_referral_bonus
 from rich_ui import (

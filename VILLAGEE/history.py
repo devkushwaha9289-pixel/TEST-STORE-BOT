@@ -63,7 +63,7 @@ SECTION_MAP = {
     "panels": {"label":"PANELS","emoji":"📦","section":"PANNELS"},
     "numbers": {"label":"NUMBERS","emoji":"📱","section":"SERVER2"},
     "src": {"label":"SOURCE CODE","emoji":"💻","section":"SOURCE CODE"},
-    "osint": {"label":"OSINT APIS","emoji":"🔍","section":"OSINT APIS"},
+    "osint": {"label":"APIs SERVICE","emoji":"🔌","section":"OSINT APIS"},
 }
 
 async def view_section_history(update, section_key, page=1):

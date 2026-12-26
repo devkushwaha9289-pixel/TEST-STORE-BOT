@@ -48,3 +48,10 @@ miniapp_bridge.py   NEW: runs bot logic for Mini App (Paytm/FamPay/Manual deposi
 miniapp/server.py   new endpoints + ban/maintenance gate + server on/off checks
 miniapp/static/*    Paytm Auto, Manual UTR submit, Redeem, Send Balance, Support,
                     Balance History, WhatsApp card and complete Admin Panel
+
+v28.6 — APIs SERVICE (mock API store)
+-------------------------------------
+api_store.py   mock API catalog (28 APIs) + auto categories/plans + local API keys
+osint.py       MOCK purchase mode (bot + Mini App), MY API KEYS view, admin mode toggle
+server3.py     APIs SERVICE category -> plan -> buy flow
+miniapp/server.py   public mock API:  /openapi, /openapi/catalog, /openapi/<slug>?key=...

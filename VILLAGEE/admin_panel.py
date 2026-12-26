@@ -170,7 +170,7 @@ async def view_admin_panel(update):
         dup = cur.execute("SELECT COUNT(*) FROM upi_orders WHERE status='duplicate'").fetchone()[0]
         qr_local = "✅" if QR_AVAILABLE else "❌"
         lzt_t = "✅" if resolve_lzt_token() else "❌"
-        osint_cfg = "✅" if osint_is_configured() else "❌"
+        osint_cfg = "🧪 MOCK" if osint_use_mock() else ("✅" if osint_is_configured() else "❌")
         osint_docs = "✅" if get_osint_docs_file_id() else "❌"
         min_d = get_min_deposit()
         ulc = get_user_log_channel()
@@ -185,7 +185,7 @@ async def view_admin_panel(update):
                 ["🏦 UPI Auto", fampay_upi[:30]],["📄 UPI Manual", manual_upi[:30]],
                 ["🔑 Pwd", gmail_pw],["🌐 Auto", gmail_on],
                 ["🔲 QR", qr_local],["🔑 Server 1 Token", lzt_t],
-                ["🔍 OSINT", f"{osint_cfg} / docs:{osint_docs}"],
+                ["🔌 APIs SERVICE", f"{osint_cfg} / docs:{osint_docs}"],
                 ["📢 ForceJoin", str(force_ch)],
                 ["📉 Min ₹", str(min_d)],
                 ["🖥️ S1", "ON" if is_server1_online() else "OFF"],
@@ -198,7 +198,7 @@ async def view_admin_panel(update):
              ibtn("SERVER 3 STOCK","adm_s3_menu",custom_id=SERVER_EMOJI_IDS["s3"],style="success")],
             [ibtn("ALL STOCK","adm_stock_all",emoji="📦",style="primary"),
              ibtn("CATEGORIES","adm_cat_server_select",emoji="🗂️",style="primary")],
-            [ibtn("🔍 OSINT APIs","adm_osint_settings",emoji="🔍",style="success")],
+            [ibtn("🔌 APIs SERVICE","adm_osint_settings",emoji="🔌",style="success")],
             [ibtn("⚙️ SETTINGS","adm_settings",emoji="⚙️",style="primary"),
              ibtn("💰 BALANCE","adm_bal_menu",custom_id=BALANCE_PREMIUM_EMOJI_ID,style="success")],
             [ibtn("📢 BROADCAST","adm_broadcast",emoji="📢",style="danger"),
@@ -390,7 +390,7 @@ async def view_admin_cat_server_select(update):
         [ibtn("SERVER 2","adm_cat|SERVER2",custom_id=SERVER_EMOJI_IDS["s2"],style="primary")],
         [ibtn("PANNELS","adm_cat|PANNELS",emoji="🎯",style="primary")],
         [ibtn("SOURCE CODE","adm_cat|SOURCE CODE",emoji="💻",style="primary")],
-        [ibtn("OSINT APIS","adm_cat|OSINT APIS",custom_id=SERVER_EMOJI_IDS["osint"],style="primary")],
+        [ibtn("APIs SERVICE","adm_cat|OSINT APIS",custom_id=SERVER_EMOJI_IDS["osint"],style="primary")],
         [ibtn("WHATSAPP","adm_cat|WHATSAPP",custom_id=SERVER_EMOJI_IDS["wa"],style="primary")],
         [ibtn("BACK","admin_panel",emoji="🔙",style="primary")]]
     await send_rich_async(uid, [make_heading("🗂️ SELECT SERVER", 2)],
@@ -612,7 +612,7 @@ from logs import (
     get_user_log_channel, is_source_explicitly_set, log_balance_change
 )
 from lzt_api import lzt_request, resolve_lzt_token
-from osint import get_osint_docs_file_id, osint_is_configured
+from osint import get_osint_docs_file_id, osint_is_configured, osint_use_mock
 from rich_ui import _edit_query_of, make_heading, make_paragraph, make_table, send_rich_async
 from state import temp_data
 from utils import QR_AVAILABLE, html_safe_error

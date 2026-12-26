@@ -29,6 +29,8 @@ async def view_buy3(update):
 async def view_server3_section(update, section):
     uid = update.effective_user.id
     try:
+        if str(section or "").strip().upper() == API_SECTION:
+            await view_server3_api_categories(update); return
         products = get_file_products(section)
         if not products:
             kb = InlineKeyboardMarkup([[ibtn("BACK","buy3",emoji="🔙",style="primary")],
@@ -37,7 +39,7 @@ async def view_server3_section(update, section):
                 make_heading(section, 3), make_paragraph(f"📦 No items.")],
                 reply_markup=kb.to_dict(), fallback_text="📦 No items",
                 edit_query=_edit_query_of(update)); return
-        blocks = [make_heading(STORE_HEADER, 2), make_heading(f"📁 {section}", 3),
+        blocks = [make_heading(STORE_HEADER, 2), make_heading(f"📁 {section_label(section)}", 3),
                   make_table([["ℹ️ INFO","📋 DETAIL"],["📁 Section", section],
                               ["🎯 Items", str(len(products))],["⚡ Status","Active"]])]
         buttons = []
@@ -57,6 +59,74 @@ async def view_server3_section(update, section):
     except Exception as e:
         log.error(f"view_server3_section: {e}")
 
+
+async def view_server3_api_categories(update):
+    """APIs SERVICE — one auto-generated category per mock API."""
+    uid = update.effective_user.id
+    try:
+        cats = cur.execute("""SELECT id, name, emoji FROM custom_categories
+            WHERE server=? AND active=1 ORDER BY sort_order, id""", (API_SECTION,)).fetchall()
+        blocks = [make_heading(STORE_HEADER, 2),
+                  make_heading(f"🔌 {API_SECTION_LABEL}", 3),
+                  make_table([["ℹ️ INFO", "📋 DETAIL"],
+                              ["📁 Section", API_SECTION_LABEL],
+                              ["🎯 Categories", str(len(cats))],
+                              ["🧪 Data", "MOCK / DEMO"],
+                              ["⚡ Status", "Active"]])]
+        buttons = []
+        for i in range(0, len(cats), 2):
+            row = []
+            for j in range(2):
+                if i + j < len(cats):
+                    c = cats[i + j]
+                    row.append(ibtn(f"{c['emoji']} {c['name'][:18]}", f"srv3cat:{c['id']}",
+                                    emoji="🔌", style="primary"))
+            buttons.append(row)
+        buttons.append([ibtn("🔑 MY API KEYS", "my_api_keys", emoji="🔑", style="success")])
+        buttons.append([ibtn("BACK", "buy3", emoji="🔙", style="danger"),
+                        ibtn("HOME", "home", emoji="🏠", style="danger")])
+        await send_rich_async(uid, blocks, reply_markup=InlineKeyboardMarkup(buttons).to_dict(),
+                              fallback_text=f"🔌 {API_SECTION_LABEL} — {len(cats)} categories",
+                              edit_query=_edit_query_of(update))
+    except Exception as e:
+        log.error(f"view_server3_api_categories: {e}")
+
+
+async def view_server3_api_category(update, cat_id):
+    """APIs SERVICE — plans inside one API category."""
+    uid = update.effective_user.id
+    try:
+        c = cur.execute("SELECT * FROM custom_categories WHERE id=? AND server=?",
+                        (cat_id, API_SECTION)).fetchone()
+        if not c:
+            try: await update.callback_query.answer("Category not found", show_alert=True)
+            except: pass
+            return
+        products = cur.execute(
+            """SELECT * FROM file_products WHERE section=? AND active=1 AND UPPER(name)=UPPER(?)
+               ORDER BY sort_order, id""", (API_SECTION, c["name"])).fetchall()
+        blocks = [make_heading(STORE_HEADER, 2),
+                  make_heading(f"{c['emoji']} {c['name']}", 3),
+                  make_table([["ℹ️ INFO", "📋 DETAIL"],
+                              ["📁 Category", c["name"]],
+                              ["📦 Plans", str(len(products))],
+                              ["🧪 Data", "MOCK / DEMO"]])]
+        buttons = []
+        for p in products:
+            buttons.append([ibtn(f"📦 {p['name'][:24]} • ₹{p['price']}", f"fprod:{p['id']}",
+                                 emoji="🔌", style="primary")])
+        if not products:
+            blocks.append(make_paragraph("📭 No plans in this category yet."))
+        buttons.append([ibtn("🔑 MY API KEYS", "my_api_keys", emoji="🔑", style="success")])
+        buttons.append([ibtn("BACK", f"srv3:{API_SECTION}", emoji="🔙", style="danger"),
+                        ibtn("HOME", "home", emoji="🏠", style="danger")])
+        await send_rich_async(uid, blocks, reply_markup=InlineKeyboardMarkup(buttons).to_dict(),
+                              fallback_text=f"{c['emoji']} {c['name']} — {len(products)} plan(s)",
+                              edit_query=_edit_query_of(update))
+    except Exception as e:
+        log.error(f"view_server3_api_category: {e}")
+
+
 async def view_file_product(update, prod_id):
     uid = update.effective_user.id
     try:
@@ -66,24 +136,36 @@ async def view_file_product(update, prod_id):
             except: pass
             return
         info = [["ℹ️ INFO","📋 DETAIL"],["🏷️ Item Code", p["item_code"] or "—"],
-                ["📁 Section", p["section"]],["🎯 Name", p["name"]],
+                ["📁 Section", str(section_label(p["section"]))],["🎯 Name", p["name"]],
                 ["💰 Price", f"₹{p['price']}"],
                 ["📝 Desc", (p["description"] or "—")[:60]]]
-        if p["section"] == "OSINT APIS":
+        if p["section"] == API_SECTION:
             try: ep = p["api_endpoint"]
             except: ep = None
-            ep = ep or p["file_link"] or "—"
-            info.append(["🔗 Endpoint", str(ep)])
-            info.append(["📦 Delivery", "API key + docs (30 days)"])
-            info.append(["📖 Docs", "Included with purchase"])
+            ep = ep or p["file_link"] or ""
+            api = catalog_by_endpoint(ep) or catalog_by_name(p["name"])
+            if api:
+                ep = api["endpoint"]
+                info.append(["🎯 Category", api["name"]])
+                info.append(["🔗 Endpoint", f"/openapi/{ep.strip('/')}"])
+                info.append(["📥 Input", f"{api.get('param','query')} = {sample_value_for(api)}"])
+                info.append(["📌 Example", api_usage_url(ep, "YOUR_KEY", api)])
+            else:
+                info.append(["🔗 Endpoint", str(ep or "—")])
+            info.append(["📦 Delivery", f"API key ({OSINT_DEFAULT_KEY_DAYS} days)"])
+            info.append(["🧪 Data", "MOCK / DEMO"])
         elif p["section"] == "PANNELS":
             info.append(["📦 Delivery", "Access link (secret)"])
         else:
             info.append(["📦 Delivery", "Auto link"])
-        kb = InlineKeyboardMarkup([
+        kb_rows = [
+            [ibtn("BUY NOW", f"fprod_buy:{prod_id}", emoji="✅", style="success"),
+             ibtn("🔑 MY API KEYS", "my_api_keys", emoji="🔑", style="primary")]
+            if p["section"] == API_SECTION else
             [ibtn("BUY NOW", f"fprod_buy:{prod_id}", emoji="✅", style="success")],
             [ibtn("BACK", f"srv3:{p['section']}", emoji="🔙", style="primary")],
-            [ibtn("HOME","home",emoji="🏠",style="danger")]])
+            [ibtn("HOME","home",emoji="🏠",style="danger")]]
+        kb = InlineKeyboardMarkup(kb_rows)
         await send_rich_async(uid, [make_heading(STORE_HEADER, 2),
             make_heading(f"📦 {p['name']}", 3), make_table(info)],
             reply_markup=kb.to_dict(),
@@ -377,8 +459,12 @@ async def _process_panel_purchase(update, p):
 # CROSS-MODULE IMPORTS (kept at bottom so circular references between
 # modules resolve safely — every definition above already exists).
 # ============================================================
+from api_store import (
+    API_SECTION, API_SECTION_LABEL, api_usage_url, catalog_by_endpoint, catalog_by_name,
+    sample_value_for, section_label
+)
 from buttons import get_file_products, ibtn, server3_kb
-from config import STORE_HEADER, log, now_ist
+from config import OSINT_DEFAULT_KEY_DAYS, STORE_HEADER, log, now_ist
 from context import cur, db
 from database import get_support_url, get_user, is_admin, is_buy3_online, safe_get
 from emojis import SERVER_EMOJI_IDS, emo
