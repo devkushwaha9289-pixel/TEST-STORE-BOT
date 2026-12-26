@@ -177,7 +177,7 @@ def _init_schema():
         log.warning(f"upi live-order uniqueness setup: {e}")
     db.commit()
 
-    if cur.execute("SELECT COUNT(*) FROM log_targets").fetchone()[0] == 0:
+    if getattr(_current_bot.get(), "is_master", False) and cur.execute("SELECT COUNT(*) FROM log_targets").fetchone()[0] == 0:
         cur.execute("INSERT OR IGNORE INTO log_targets (chat_id, title, kind) VALUES (?,?,?)",
                     (str(LOG_CHANNEL_ID), "Main Log Channel", "channel")); db.commit()
 

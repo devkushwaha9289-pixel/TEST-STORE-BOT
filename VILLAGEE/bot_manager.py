@@ -5,7 +5,8 @@ VILLAGEE SMS SHOP v28.1 — bot_manager.py
 Multi-bot manager (add/stop/start/remove bots).
 """
 
-import re
+import os, re
+import mongo_store
 from html import escape
 from telegram import InlineKeyboardMarkup
 
@@ -56,33 +57,92 @@ async def handle_add_bot_token(update, context, token):
     if uname in BOTS_BY_USERNAME:
         await update.message.reply_text(f"{emo('⚠️')} Already running.", parse_mode="HTML"); return
     temp_data[uid] = {'admin_action': 'adm_bot_add_owner', 'new_bot_token': token, 'new_bot_username': uname}
-    await update.message.reply_text(f"{emo('✅')} <b>@{escape(uname)}</b>\n\n{emo('📝')} Send OWNER ID (1 or more, space/comma separated):",
+    await update.message.reply_text(f"{emo('✅')} <b>@{escape(uname)}</b>\n\n{emo('📝')} 1/6 Send OWNER ID (1 or more, space/comma separated):",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[ibtn("CANCEL","cancel",emoji="🚫",style="danger")]]))
 
-async def handle_add_bot_owner(update, context, owner_text):
+_STEPS = {
+    "admins": "2/6 ADMIN IDs bhejo (space/comma), ya - (skip)",
+    "mongo":  "3/6 Is bot ka NAYA MongoDB URI bhejo (mongodb+srv://...)",
+    "key":    "4/6 Itachi Pay API KEY bhejo, ya - (baad me set)",
+    "secret": "5/6 Itachi Pay API SECRET bhejo, ya -",
+    "support":"6/6 Support username bhejo (@name), ya -",
+}
+
+async def handle_add_bot_owner(update, context, text):
+    """Wizard: owner -> admins -> MongoDB -> Itachi key/secret -> support -> create."""
     uid = update.effective_user.id
     if not is_master_owner(uid): return
     state = temp_data.get(uid, {})
     token = state.get('new_bot_token'); uname = state.get('new_bot_username')
     if not token or not uname: temp_data.pop(uid, None); return
-    owner_ids = parse_ids(owner_text)
-    if not owner_ids:
-        await update.message.reply_text(f"{emo('❌')} Invalid ID. You can send several (space/comma separated).", parse_mode="HTML"); return
-    owner_id = owner_ids[0]
+    step = state.get('step', 'owner'); val = text.strip(); skip = val == "-"
+    async def reply(msg):
+        await context.bot.send_message(uid, msg, parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[ibtn("CANCEL","cancel",emoji="🚫",style="danger")]]))
+    if step in ("mongo", "key", "secret"):
+        try: await update.message.delete()          # do not leave secrets in chat
+        except Exception: pass
+    if step in ("owner", "admins"):
+        ids = [] if (skip and step == "admins") else parse_ids(val)
+        if not ids and not (skip and step == "admins"):
+            await reply("❌ Invalid ID."); return
+        state[step] = ids
+        nxt = "admins" if step == "owner" else "mongo"
+    elif step == "mongo":
+        if not val.startswith(("mongodb://", "mongodb+srv://")):
+            await reply("❌ Valid MongoDB URI bhejo."); return
+        used = [i.get("mongo_uri") for i in load_bots_config().get("bots", {}).values()]
+        if val == os.getenv("MONGO_URI", "").strip() or val in used:
+            await reply("❌ Ye URI pehle se kisi bot me laga hai. Naya URI bhejo."); return
+        try:
+            mongo_store.remove_bot(uname)
+            old = os.path.join("bots", uname, ".mongo_state.json")
+            if os.path.exists(old): os.remove(old)
+            mongo_store.add_bot(uname, val)
+        except Exception as e:
+            await reply(f"❌ MongoDB connect nahi hua ({type(e).__name__}). URI check karke phir bhejo."); return
+        state["mongo"] = val; nxt = "key"
+    elif step in ("key", "secret"):
+        state[step] = "" if skip else val
+        nxt = "secret" if step == "key" else "support"
+    else:
+        state["support"] = "" if skip else val.lstrip("@")
+        await _create_bot(update, context, state); return
+    state["step"] = nxt; temp_data[uid] = state
+    await reply(_STEPS[nxt])
+
+async def _create_bot(update, context, st):
+    uid = update.effective_user.id
+    token, uname, owners = st['new_bot_token'], st['new_bot_username'], st['owner']
     cfg = load_bots_config()
-    cfg.setdefault("bots", {})[token] = {"owner_id": owner_id, "owner_ids": owner_ids,
-                                         "username": uname, "is_master": False}
+    cfg.setdefault("bots", {})[token] = {"owner_id": owners[0], "owner_ids": owners,
+        "username": uname, "is_master": False, "mongo_uri": st["mongo"]}
     save_bots_config(cfg); temp_data.pop(uid, None)
-    await update.message.reply_text(f"{emo('⏳')} Starting @{escape(uname)}...", parse_mode="HTML")
     try:
-        ctx = BotContext(token, uname, owner_ids, is_master=False)
+        ctx = BotContext(token, uname, owners, is_master=False)
+        cur_ = ctx.db.cursor()
+        url = f"https://t.me/{st['support']}" if st['support'] else f"tg://user?id={owners[0]}"
+        name = f"@{st['support']}" if st['support'] else "Owner"
+        for k, v in (("itachi_key", st["key"]), ("itachi_secret", st["secret"]), ("support_url", url),
+                     ("update_url", url), ("contact_1", name), ("contact_2", name), ("gmail_email", ""),
+                     ("gmail_app_password", ""), ("fampay_upi_id", ""), ("manual_upi_id", "")):
+            cur_.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (k, v))
+        for a in st["admins"]:
+            cur_.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (a,))
+            cur_.execute("""UPDATE admins SET p_add_stock=1,p_manage_stock=1,p_stats=1,p_bal=1,p_settings=1,
+                            p_users=1,p_broadcast=1,p_products=1,p_admin_mgmt=1 WHERE user_id=?""", (a,))
+        ctx.db.commit()
         BOTS_BY_TOKEN[token] = ctx; BOTS_BY_USERNAME[uname] = ctx; BOT_CONTEXTS.append(ctx)
         await ctx.start()
-        await update.message.reply_text(f"{emo('✅')} <b>Started!</b>\n🤖 @{escape(uname)}\n👤 <code>{owner_id}</code>",
-            parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[ibtn("BOTS","adm_bots_menu",emoji="🔙",style="primary")]]))
+        ids = lambda x: ", ".join(f"<code>{i}</code>" for i in x) or "—"
+        await context.bot.send_message(uid,
+            f"✅ <b>Bot ready: @{escape(uname)}</b>\n👤 Owners: {ids(owners)}\n🛡 Admins: {ids(st['admins'])}\n"
+            f"🗄 MongoDB: connected (bot_{escape(uname)})\n💳 Itachi: {'SET' if st['key'] and st['secret'] else 'NOT SET'}\n"
+            f"📞 Support: {escape(name)}", parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[ibtn("BOTS","adm_bots_menu",emoji="🔙",style="primary")]]))
     except Exception as e:
         log.error(f"start: {e}")
-        await update.message.reply_text(f"{emo('❌')} Failed: {html_safe_error(e)}", parse_mode="HTML")
+        await context.bot.send_message(uid, f"❌ Failed: {html_safe_error(e)}", parse_mode="HTML")
 
 async def view_bot_detail(update, tp):
     uid = update.effective_user.id
@@ -132,6 +192,7 @@ async def start_bot_by_token_prefix(tp):
     ctx = BOTS_BY_USERNAME.get(un)
     if not ctx:
         try:
+            if info.get("mongo_uri"): mongo_store.add_bot(un, info["mongo_uri"])
             ctx = BotContext(ft, un, bot_info_owner_ids(info) or info.get("owner_id",0), info.get("is_master",False))
             BOTS_BY_TOKEN[ft] = ctx; BOTS_BY_USERNAME[un] = ctx; BOT_CONTEXTS.append(ctx)
         except Exception as e: return False, str(e)
@@ -152,6 +213,7 @@ async def remove_bot_by_token_prefix(tp):
         BOTS_BY_USERNAME.pop(un, None); BOTS_BY_TOKEN.pop(ft, None)
         try: BOT_CONTEXTS.remove(ctx)
         except: pass
+    mongo_store.remove_bot(un)
     cfg["bots"].pop(ft, None); save_bots_config(cfg)
     return True, f"Removed @{un}"
 

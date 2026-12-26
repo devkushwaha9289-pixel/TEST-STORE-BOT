@@ -98,9 +98,9 @@ async def mini_config(uid):
             "server3": on("buy3_status"),
             "whatsapp": on("wa_status", "soon"),
             "wallet": on("upi_status"),
-            "fampay": on("upi_status") and on("fampay_status"),
-            "paytm": on("upi_status") and on("paytm_status") and paytm_ready,
-            "manual": on("upi_status") and on("manual_upi_status"),
+            "fampay": False,
+            "paytm": False,
+            "manual": False,
             "referral": True,
         },
     }

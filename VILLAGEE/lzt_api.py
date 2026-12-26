@@ -5,7 +5,8 @@ VILLAGEE SMS SHOP v28.1 — lzt_api.py
 LZT Market API layer: rate-limit, sessions, requests, filters, pricing, OTP.
 """
 
-import re, time, asyncio, socket, aiohttp
+import re, time, asyncio, socket, aiohttp, json, json as _json, logging as _logging
+import os, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 # Runtime state that is RE-ASSIGNED via `global` — it must live in the same module
@@ -150,12 +151,15 @@ for _line in MORE_SERVER1_COUNTRIES.strip().splitlines():
     
 
 def resolve_lzt_token():
-    e = (LZT_TOKEN or "").strip()
-    if e: return e
+    env_token = (LZT_TOKEN or "").strip()
+    if env_token and current_ctx().is_master:
+        return env_token
     try:
         row = cur.execute("SELECT value FROM settings WHERE key='lzt_token'").fetchone()
-        if row and str(row[0]).strip(): return str(row[0]).strip()
-    except: pass
+        if row and str(row[0]).strip():
+            return str(row[0]).strip()
+    except Exception:
+        pass
     return ""
 
 def _normalize_daybreak(value):
@@ -250,117 +254,170 @@ def lzt_item_is_eligible(item, daybreak="any"):
 
 
 def lzt_currency_to_inr_rate(currency):
-    c = str(currency or LZT_PRICE_CURRENCY).strip().lower()
-    if c == "usd": return get_rate()
-    defaults = {"rub":1.05,"eur":100.0,"gbp":118.0,"cny":13.0,"uah":2.3,
-                "kzt":0.2,"byn":29.0,"try":2.9,"jpy":0.62,"brl":17.0}
-    try:
-        row = cur.execute("SELECT value FROM settings WHERE key=?", (f"{c}_inr_rate",)).fetchone()
-        return float(row[0]) if row and row[0] else defaults.get(c, 1.05)
-    except: return defaults.get(c, 1.05)
+    currency = str(currency or LZT_PRICE_CURRENCY).strip().lower()
+    if currency == "usd":
+        return get_usdt_rate()
+    rate_defaults = {
+        "rub": 1.05,
+        "eur": 100.0,
+        "gbp": 118.0,
+        "cny": 13.0,
+        "uah": 2.3,
+        "kzt": 0.2,
+        "byn": 29.0,
+        "try": 2.9,
+        "jpy": 0.62,
+        "brl": 17.0,
+    }
+    return get_rate(f"{currency}_inr_rate", rate_defaults.get(currency, 1.05))
 
 def lzt_price_currency(item):
     if isinstance(item, dict):
-        for k in ("currency","price_currency","priceCurrency","currency_code","currencyCode"):
-            v = item.get(k)
-            if v: return str(v).strip().lower()
-        pd = item.get("price_data") or item.get("priceData")
-        if isinstance(pd, dict):
-            for k in ("currency","currency_code","currencyCode"):
-                v = pd.get(k)
-                if v: return str(v).strip().lower()
+        for key in ("currency", "price_currency", "priceCurrency", "currency_code", "currencyCode"):
+            value = item.get(key)
+            if value:
+                return str(value).strip().lower()
+        price_data = item.get("price_data") or item.get("priceData")
+        if isinstance(price_data, dict):
+            for key in ("currency", "currency_code", "currencyCode"):
+                value = price_data.get(key)
+                if value:
+                    return str(value).strip().lower()
     return LZT_PRICE_CURRENCY
 
 def lzt_price_breakdown(item, markup_percent):
-    rp = item.get("price_with_fee") or item.get("priceWithSellerFee") or item.get("price") or 0
-    try: mp = float(rp)
-    except: mp = 0.0
-    c = lzt_price_currency(item)
-    inr_base = mp * lzt_currency_to_inr_rate(c)
-    try: markup_percent = int(float(markup_percent))
-    except: markup_percent = 20
-    markup = max(0, int(round(inr_base * (markup_percent / 100))))
-    base = max(0, int(round(inr_base)))
-    return {"market_price":mp,"currency":c.upper(),"base_inr":base,
-            "markup_percent":markup_percent,"markup_inr":markup,"final_inr":max(1, base+markup)}
+    raw_price = item.get("price_with_fee") or item.get("priceWithSellerFee") or item.get("price") or 0
+    try:
+        market_price = float(raw_price)
+    except (TypeError, ValueError):
+        market_price = 0.0
+    currency = lzt_price_currency(item)
+    inr_base = market_price * lzt_currency_to_inr_rate(currency)
+    try:
+        markup_percent = int(float(markup_percent))
+    except (TypeError, ValueError):
+        markup_percent = 20
+    markup_amount = max(0, int(round(inr_base * (markup_percent / 100))))
+    base_price = max(0, int(round(inr_base)))
+    final_price = max(1, base_price + markup_amount)
+    return {
+        "market_price": market_price,
+        "currency": currency.upper(),
+        "base_inr": base_price,
+        "markup_percent": markup_percent,
+        "markup_inr": markup_amount,
+        "final_inr": final_price,
+    }
 
-def lzt_final_inr_price(item, markup): return lzt_price_breakdown(item, markup)["final_inr"]
+def lzt_final_inr_price(item, markup_percent):
+    return lzt_price_breakdown(item, markup_percent)["final_inr"]
 
 def get_lzt_markup(country_name):
-    cs = [country_name]
-    if country_name in LZT_COUNTRY_CATALOG:
-        iso = LZT_COUNTRY_CATALOG[country_name][0]
-        cs.extend([iso, iso.upper(), get_country_button_code(country_name)])
+    candidates = [country_name]
+    if country_name in COUNTRY_CODES:
+        iso = COUNTRY_CODES[country_name][0]
+        candidates.extend([iso, iso.upper(), get_country_button_code(country_name)])
     row = None
-    for c in dict.fromkeys(cs):
-        row = cur.execute("SELECT markup_percent FROM lzt_settings WHERE LOWER(country)=LOWER(?)", (c,)).fetchone()
-        if row: break
+    for candidate in dict.fromkeys(candidates):
+        row = cur.execute("SELECT markup_percent FROM lzt_settings WHERE LOWER(country)=LOWER(?)", (candidate,)).fetchone()
+        if row:
+            break
     if not row:
         row = cur.execute("SELECT value FROM settings WHERE key='lzt_global_markup'").fetchone()
-    try: return int(float(row[0])) if row else 20
-    except: return 20
+    try:
+        return int(float(row[0])) if row else 20
+    except (TypeError, ValueError):
+        return 20
 
 def clear_lzt_cache():
-    cached_lzt_stock.clear(); cached_lzt_stock_at.clear()
-    cached_lzt_stock_responses.clear(); cached_lzt_stock_response_at.clear()
+    cached_lzt_stock.clear()
+    cached_lzt_stock_at.clear()
+    cached_lzt_stock_responses.clear()
+    cached_lzt_stock_response_at.clear()
 
 def clean_lzt_params(params):
-    if not params: return None
-    clean = {}
-    for k, v in params.items():
-        if k is None or v is None: continue
-        if isinstance(v, (list, tuple)):
-            cl = [str(i) for i in v if i is not None]
-            if cl: clean[str(k)] = cl
-        else: clean[str(k)] = str(v)
-    return clean or None
+    if not params:
+        return None
+    clean_params = {}
+    for key, value in params.items():
+        if key is None or value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            clean_list = [str(item) for item in value if item is not None]
+            if clean_list:
+                clean_params[str(key)] = clean_list
+        else:
+            clean_params[str(key)] = str(value)
+    return clean_params or None
 
 def parse_lzt_retry_after(headers):
-    if not headers: return None
-    try: raw = headers.get("Retry-After")
-    except: raw = None
-    if not raw: return None
-    try: return max(0.0, float(raw))
-    except: pass
+    if not headers:
+        return None
+    raw_value = None
     try:
-        ra = datetime.strptime(str(raw), "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=timezone.utc)
-        return max(0.0, (ra - datetime.now(timezone.utc)).total_seconds())
-    except: return None
+        raw_value = headers.get("Retry-After")
+    except Exception:
+        raw_value = None
+    if not raw_value:
+        return None
+    try:
+        return max(0.0, float(raw_value))
+    except (TypeError, ValueError):
+        pass
+    try:
+        retry_at = datetime.strptime(str(raw_value), "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=timezone.utc)
+        return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+    except Exception:
+        return None
 
 def parse_lzt_retry_after_body(text):
-    if not text: return None
-    m = re.search(r"(\d+)\s*minute", str(text), re.IGNORECASE)
-    if m: return float(m.group(1)) * 60
-    m = re.search(r"(\d+)\s*second", str(text), re.IGNORECASE)
-    if m: return float(m.group(1))
+    if not text:
+        return None
+    text = str(text)
+    minute_match = re.search(r"(\d+)\s*minute", text, re.IGNORECASE)
+    if minute_match:
+        return float(minute_match.group(1)) * 60
+    second_match = re.search(r"(\d+)\s*second", text, re.IGNORECASE)
+    if second_match:
+        return float(second_match.group(1))
     return None
 
 async def wait_lzt_rate_limit():
+    """Throttle all Server 1 requests so one VPS/IP never exceeds API limits."""
     global _lzt_last_request_at
     async with _lzt_rate_lock:
         now = time.monotonic()
-        bw = max(0.0, _lzt_blocked_until - now)
-        sw = max(0.0, LZT_MIN_REQUEST_INTERVAL - (now - _lzt_last_request_at))
-        w = max(bw, sw)
-        if w > 0: await asyncio.sleep(w)
+        blocked_wait = max(0.0, _lzt_blocked_until - now)
+        spacing_wait = max(0.0, LZT_MIN_REQUEST_INTERVAL - (now - _lzt_last_request_at))
+        wait_for = max(blocked_wait, spacing_wait)
+        if wait_for > 0:
+            await asyncio.sleep(wait_for)
         _lzt_last_request_at = time.monotonic()
 
 async def apply_lzt_rate_limit_cooldown(retry_after=None):
     global _lzt_blocked_until
-    wf = max(float(retry_after or 0), LZT_RATE_LIMIT_COOLDOWN)
-    _lzt_blocked_until = max(_lzt_blocked_until, time.monotonic() + wf)
-    return wf
+    wait_for = max(float(retry_after or 0), LZT_RATE_LIMIT_COOLDOWN)
+    _lzt_blocked_until = max(_lzt_blocked_until, time.monotonic() + wait_for)
+    logger.warning("Server 1 API rate limited; pausing Server 1 requests for %.1fs", wait_for)
+    return wait_for
 
 async def get_lzt_session():
     global _lzt_session
-    cl = asyncio.get_running_loop()
-    sl = getattr(_lzt_session, "_loop", None) if _lzt_session is not None else None
-    if _lzt_session is None or _lzt_session.closed or sl is not cl:
+    current_loop = asyncio.get_running_loop()
+    session_loop = getattr(_lzt_session, "_loop", None) if _lzt_session is not None else None
+    if _lzt_session is None or _lzt_session.closed or session_loop is not current_loop:
         if _lzt_session is not None and not _lzt_session.closed:
             await close_lzt_session()
-        ck = {"limit":5,"ttl_dns_cache":300,"keepalive_timeout":30,"enable_cleanup_closed":True}
-        if LZT_FORCE_IPV4: ck["family"] = socket.AF_INET
-        _lzt_session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(**ck), trust_env=True)
+        connector_kwargs = {
+            "limit": 5,
+            "ttl_dns_cache": 300,
+            "keepalive_timeout": 30,
+            "enable_cleanup_closed": True,
+        }
+        if LZT_FORCE_IPV4:
+            connector_kwargs["family"] = socket.AF_INET
+        connector = aiohttp.TCPConnector(**connector_kwargs)
+        _lzt_session = aiohttp.ClientSession(connector=connector, trust_env=True)
     return _lzt_session
 
 async def close_lzt_session():
@@ -369,135 +426,245 @@ async def close_lzt_session():
         await _lzt_session.close()
     _lzt_session = None
 
-async def lzt_request(method, endpoint, params=None, data=None, return_error=False,
-                      timeout_total=None, max_retries=None, notify_errors=True):
+async def lzt_request(method, endpoint, params=None, data=None, return_error=False, timeout_total=None, max_retries=None, notify_errors=True):
     global _lzt_missing_logged
-    tok_res = resolve_lzt_token()
-    if not tok_res:
+    token_resolved = resolve_lzt_token()
+    if not token_resolved:
         if not _lzt_missing_logged:
             _lzt_missing_logged = True
-            log.error("S1 token missing for %s %s", method, endpoint)
-        return None
-    tok = tok_res.replace("Bearer ", "").strip()
-    method = str(method or "GET").upper()
-    headers = {"Authorization": f"Bearer {tok}", "Accept": "application/json",
-               "Content-Type": "application/json", "User-Agent": "VillageeShopBot/1.0"}
-    if not endpoint.startswith("/"): endpoint = "/" + endpoint
-    url = f"{LZT_BASE_URL}{endpoint}"
-    params = clean_lzt_params(params)
-    is_stock = method == 'GET' and endpoint == '/telegram'
-    if max(0.0, _lzt_blocked_until - time.monotonic()) > 0:
-        if return_error: return {"error":"rate limited","http_status":429,
-                                 "retry_after":max(0.0, _lzt_blocked_until-time.monotonic())}
-        return None
-    to = timeout_total if timeout_total is not None else (LZT_STOCK_TIMEOUT if is_stock else LZT_REQUEST_TIMEOUT)
-    mr = max(1, int(max_retries if max_retries is not None else (LZT_STOCK_RETRIES if is_stock else LZT_MAX_RETRIES)))
-    timeout = aiohttp.ClientTimeout(total=float(to), connect=min(2.0, float(to)),
-                                     sock_connect=min(2.0, float(to)), sock_read=float(to))
-    last_d = ""
-    try:
-        s = await get_lzt_session()
-        for attempt in range(1, mr + 1):
+            logger.error("Server 1 API request blocked: token is missing for %s %s", method, endpoint)
             try:
-                rk = {"headers": headers, "params": params, "timeout": timeout}
-                if LZT_PROXY: rk["proxy"] = LZT_PROXY
+                await send_admin_error("Server 1 token missing", f"Server 1 cannot submit {method} {endpoint} because no token is configured.")
+            except Exception:
+                pass
+        return None
+    token = token_resolved.replace("Bearer ", "").strip()
+    method = str(method or "GET").upper()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "TgsellBot/1.0 (+https://t.me)"
+    }
+    if not endpoint.startswith("/"):
+        endpoint = "/" + endpoint
+    url = f"{LZT_BASE_URL}{endpoint}"
+
+    params = clean_lzt_params(params)
+
+    is_stock_request = method == 'GET' and endpoint == '/telegram'
+    cooldown_remaining = max(0.0, _lzt_blocked_until - time.monotonic())
+    if cooldown_remaining > 0:
+        if return_error:
+            return {"error": "rate limited", "http_status": 429, "retry_after": cooldown_remaining}
+        return None
+    timeout_total = timeout_total if timeout_total is not None else (LZT_STOCK_TIMEOUT if is_stock_request else LZT_REQUEST_TIMEOUT)
+    max_retries = max(1, int(max_retries if max_retries is not None else (LZT_STOCK_RETRIES if is_stock_request else LZT_MAX_RETRIES)))
+    timeout = aiohttp.ClientTimeout(total=float(timeout_total), connect=min(2.0, float(timeout_total)), sock_connect=min(2.0, float(timeout_total)), sock_read=float(timeout_total))
+    last_detail = ""
+    masked_url = lzt_masked_url(endpoint, params)
+    if LZT_REQUEST_DEBUG:
+        logger.info("Server 1 API submit: %s %s via aiohttp timeout=%ss retries=%s", method, masked_url, timeout_total, max_retries)
+
+    try:
+        session = await get_lzt_session()
+        for attempt in range(1, max_retries + 1):
+            try:
+                request_kwargs = {"headers": headers, "params": params, "timeout": timeout}
+                if LZT_PROXY:
+                    request_kwargs["proxy"] = LZT_PROXY
                 if method == 'POST':
-                    rk["json"] = data; req = s.post(url, **rk)
-                elif method == 'GET': req = s.get(url, **rk)
-                else: return None
+                    request_kwargs["json"] = data
+                    request_ctx = session.post(url, **request_kwargs)
+                elif method == 'GET':
+                    request_ctx = session.get(url, **request_kwargs)
+                else:
+                    return None
+
                 await wait_lzt_rate_limit()
-                async with req as r:
-                    try: text = await r.text()
-                    except Exception as ex:
-                        last_d = f"{type(ex).__name__}: {ex!r}"
-                        if attempt < mr: await asyncio.sleep(0.15*attempt); continue
+                async with request_ctx as r:
+                    try:
+                        text = await r.text()
+                    except (aiohttp.ClientPayloadError, asyncio.TimeoutError) as ex:
+                        last_detail = f"{type(ex).__name__}: {ex!r}"
+                        if attempt < max_retries:
+                            await asyncio.sleep(0.15 * attempt)
+                            continue
                         break
-                    if r.status >= 500 and attempt < mr:
-                        await asyncio.sleep(0.25*attempt); continue
+                    if r.status >= 500 and attempt < max_retries:
+                        await asyncio.sleep(0.25 * attempt)
+                        continue
                     if r.status == 429:
-                        ra = parse_lzt_retry_after(r.headers) or parse_lzt_retry_after_body(text)
-                        wf = await apply_lzt_rate_limit_cooldown(ra)
+                        retry_after = parse_lzt_retry_after(r.headers) or parse_lzt_retry_after_body(text)
+                        wait_for = await apply_lzt_rate_limit_cooldown(retry_after)
+                        if LZT_REQUEST_DEBUG:
+                            logger.warning("Server 1 API HTTP 429: %s %s retry_after=%s body=%s", method, masked_url, wait_for, text[:500])
+                        # Do not hold a user request open for the whole Server 1 cooldown.
+                        # The global limiter will pause later Server 1 calls; this call returns promptly.
                         if return_error:
-                            try: err = await r.json(content_type=None)
-                            except: err = {"error": text or "rate limited"}
-                            if not isinstance(err, dict): err = {"error": str(err)}
-                            err["http_status"] = r.status; err["retry_after"] = wf
+                            try:
+                                err = await r.json(content_type=None)
+                            except Exception:
+                                err = {"error": text or "rate limited"}
+                            if not isinstance(err, dict):
+                                err = {"error": str(err)}
+                            err["http_status"] = r.status
+                            err["retry_after"] = wait_for
                             return err
                         return None
                     if r.status >= 400:
+                        if LZT_REQUEST_DEBUG:
+                            logger.warning("Server 1 API HTTP error: %s %s status=%s body=%s", method, masked_url, r.status, text[:500])
+                        if notify_errors:
+                            await send_admin_error(f"Server 1 API HTTP {r.status} {method} {endpoint}", text[:2000])
                         if return_error:
-                            try: err = await r.json(content_type=None)
-                            except: err = {"error": text}
-                            if not isinstance(err, dict): err = {"error": str(err)}
+                            try:
+                                err = await r.json(content_type=None)
+                            except Exception:
+                                err = {"error": text}
+                            if not isinstance(err, dict):
+                                err = {"error": str(err)}
                             err["http_status"] = r.status
                             return err
                         return None
-                    try: return await r.json(content_type=None)
+                    try:
+                        parsed = await r.json(content_type=None)
+                        if LZT_REQUEST_DEBUG:
+                            logger.info("Server 1 API success: %s %s status=%s %s", method, masked_url, r.status, lzt_response_summary(parsed))
+                        return parsed
                     except Exception as ex:
-                        last_d = f"{type(ex).__name__}: {ex!r}"; return None
+                        last_detail = f"{type(ex).__name__}: {ex!r}"
+                        if notify_errors:
+                            await send_admin_error(f"Server 1 API {method} {endpoint} JSON Parse Fail", f"{last_detail}\n\n{text[:2000]}")
+                        return None
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                last_d = f"{type(e).__name__}: {e!r}"
-                if isinstance(e, (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError,
-                                  aiohttp.ClientOSError)):
-                    await close_lzt_session(); s = await get_lzt_session()
-                if attempt < mr: await asyncio.sleep(0.15*attempt); continue
-        if return_error: return {"error": last_d, "exception": last_d.split(':', 1)[0]}
+                last_detail = f"{type(e).__name__}: {e!r}"
+                if isinstance(e, (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError, aiohttp.ClientOSError)):
+                    await close_lzt_session()
+                    session = await get_lzt_session()
+                if attempt < max_retries:
+                    await asyncio.sleep(0.15 * attempt)
+                    continue
+        detail = last_detail or f"Timeout after {timeout_total}s"
+        if LZT_HTTP_FALLBACK:
+            try:
+                if LZT_REQUEST_DEBUG:
+                    logger.info("Server 1 API fallback submit: %s %s via urllib timeout=%ss", method, masked_url, timeout_total)
+                fallback_res = await lzt_fallback_request(method, url, headers, params=params, data=data, timeout_total=timeout_total, return_error=return_error)
+                if isinstance(fallback_res, dict) and fallback_res.get("http_status") == 429:
+                    await apply_lzt_rate_limit_cooldown(fallback_res.get("retry_after"))
+                if LZT_REQUEST_DEBUG:
+                    logger.info("Server 1 API fallback success: %s %s %s", method, masked_url, lzt_response_summary(fallback_res))
+                return fallback_res
+            except Exception as fallback_ex:
+                detail = f"{detail} | fallback {type(fallback_ex).__name__}: {fallback_ex!r}"
+        if LZT_REQUEST_DEBUG:
+            logger.warning("Server 1 API failed: %s %s %s", method, masked_url, detail)
+        if notify_errors:
+            await send_admin_error(f"Server 1 API Client/Timeout Error: {method} {endpoint}", detail)
+        if return_error:
+            return {"error": detail, "exception": detail.split(':', 1)[0]}
         return None
     except Exception as e:
         detail = f"{type(e).__name__}: {e!r}"
-        if return_error: return {"error": detail, "exception": type(e).__name__}
+        if LZT_HTTP_FALLBACK:
+            try:
+                if LZT_REQUEST_DEBUG:
+                    logger.info("Server 1 API fallback submit after general fail: %s %s via urllib timeout=%ss", method, masked_url, timeout_total)
+                fallback_res = await lzt_fallback_request(method, url, headers, params=params, data=data, timeout_total=timeout_total, return_error=return_error)
+                if isinstance(fallback_res, dict) and fallback_res.get("http_status") == 429:
+                    await apply_lzt_rate_limit_cooldown(fallback_res.get("retry_after"))
+                if LZT_REQUEST_DEBUG:
+                    logger.info("Server 1 API fallback success: %s %s %s", method, masked_url, lzt_response_summary(fallback_res))
+                return fallback_res
+            except Exception as fallback_ex:
+                detail = f"{detail} | fallback {type(fallback_ex).__name__}: {fallback_ex!r}"
+        if LZT_REQUEST_DEBUG:
+            logger.warning("Server 1 API failed: %s %s %s", method, masked_url, detail)
+        if notify_errors:
+            await send_admin_error(f"Server 1 API Request General Fail: {method} {endpoint}", detail)
+        if return_error:
+            return {"error": detail, "exception": type(e).__name__}
         return None
 
 def lzt_stock_request_key(params):
     clean = clean_lzt_params(params) or {}
     items = []
-    for k, v in sorted(clean.items()):
-        items.append((k, tuple(v) if isinstance(v, list) else v))
+    for key, value in sorted(clean.items()):
+        if isinstance(value, list):
+            items.append((key, tuple(value)))
+        else:
+            items.append((key, value))
     return tuple(items)
 
 def lzt_is_rate_limited_response(res):
     return isinstance(res, dict) and int(res.get("http_status") or 0) == 429
 
 def lzt_retry_after_text(res):
-    if not lzt_is_rate_limited_response(res): return "a few minutes"
-    try: sec = max(0, int(float(res.get("retry_after") or 0)))
-    except: sec = 0
-    if sec <= 0: return "a few minutes"
-    m = max(1, (sec + 59) // 60)
-    return f"~{m} min"
+    if not lzt_is_rate_limited_response(res):
+        return "a few minutes"
+    retry_after = res.get("retry_after")
+    try:
+        seconds = max(0, int(float(retry_after)))
+    except (TypeError, ValueError):
+        seconds = 0
+    if seconds <= 0:
+        return "a few minutes"
+    minutes = max(1, (seconds + 59) // 60)
+    return f"about {minutes} minute{'s' if minutes != 1 else ''}"
 
 def lzt_rate_limited_message(res=None):
-    return f"{emo('⚠️')} <b>Stock refresh limited.</b>\n\nShowing cached. Try again in {lzt_retry_after_text(res)}."
+    return (
+        f"{P_WARN} <b>Stock refresh temporarily limited.</b>\n\n"
+        f"Showing cached values. Try again in {lzt_retry_after_text(res)}.\n\n"
+        f"The bot paused refreshes to protect this VPS IP from being blocked."
+    )
 
 async def fetch_lzt_stock_response(params, timeout_total=None, max_retries=None):
     key = lzt_stock_request_key(params)
     now = time.monotonic()
     cached = cached_lzt_stock_responses.get(key)
-    cat = cached_lzt_stock_response_at.get(key, 0.0)
-    if cached is not None and now - cat <= STOCK_CACHE_TTL: return cached
-    existing = active_lzt_stock_requests.get(key)
-    if existing and not existing.done(): return await existing
+    cached_at = cached_lzt_stock_response_at.get(key, 0.0)
+    if cached is not None and now - cached_at <= STOCK_CACHE_TTL:
+        return cached
+
+    existing_task = active_lzt_stock_requests.get(key)
+    if existing_task and not existing_task.done():
+        return await existing_task
+
     async def _fetch():
-        res = await lzt_request('GET', '/telegram', params=params,
-                                timeout_total=timeout_total or LZT_STOCK_TIMEOUT,
-                                max_retries=max_retries if max_retries is not None else LZT_STOCK_RETRIES,
-                                notify_errors=False, return_error=True)
+        res = await lzt_request(
+            'GET',
+            '/telegram',
+            params=params,
+            timeout_total=timeout_total or LZT_STOCK_TIMEOUT,
+            max_retries=max_retries if max_retries is not None else LZT_STOCK_RETRIES,
+            notify_errors=False,
+            return_error=True
+        )
         if isinstance(res, dict) and 'items' in res:
             cached_lzt_stock_responses[key] = res
             cached_lzt_stock_response_at[key] = time.monotonic()
-        elif lzt_is_rate_limited_response(res) and cached is not None: return cached
+        elif lzt_is_rate_limited_response(res) and cached is not None:
+            return cached
         return res
+
     task = asyncio.create_task(_fetch())
     active_lzt_stock_requests[key] = task
-    try: return await task
+    try:
+        return await task
     finally:
-        if active_lzt_stock_requests.get(key) is task: active_lzt_stock_requests.pop(key, None)
+        if active_lzt_stock_requests.get(key) is task:
+            active_lzt_stock_requests.pop(key, None)
 
-def as_boolish(v):
-    if isinstance(v, bool): return v
-    if v is None: return False
-    if isinstance(v, (int, float)): return v not in (0, -1)
-    return str(v).strip().lower() in ("1","true","yes","y","on")
+def as_boolish(value):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return value not in (0, -1)
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
 
 def lzt_item_has_spam(item):
     if not isinstance(item, dict): return False
@@ -516,34 +683,45 @@ def lzt_item_has_geoblock(item):
     return as_boolish(item.get("telegram_geo_block", item.get("geo_block", item.get("geoblock"))))
 
 def lzt_item_matches_filters(item, flt):
-    need = daybreak_seconds(flt.get("offline", "any"))
-    if need > 0:
-        age = lzt_item_last_edited_age_seconds(item)
-        if age is None or age < need:
+    spam_pref = flt.get("spam", "any")
+    if spam_pref != "any":
+        spam_value = item.get("telegram_spam_block", item.get("spam", -1))
+        has_spam = str(spam_value) not in ("-1", "0", "False", "false", "None", "")
+        if spam_pref == "no" and has_spam:
             return False
-    sp = flt.get("spam","any")
-    if sp != "any":
-        hs = lzt_item_has_spam(item)
-        if sp == "no" and hs: return False
-        if sp == "yes" and not hs: return False
-    pp = flt.get("premium","any")
-    if pp != "any":
-        hp = lzt_item_has_premium(item)
-        if pp == "yes" and not hp: return False
-        if pp == "no" and hp: return False
-    gp = flt.get("geoblock","any")
-    if gp != "any":
-        hg = lzt_item_has_geoblock(item)
-        if gp == "no" and hg: return False
-        if gp == "yes" and not hg: return False
-    mp = flt.get("login_mail","any")
-    if mp != "any":
-        hm = lzt_item_has_mail(item)
-        if mp == "yes" and not hm: return False
-        if mp == "no" and hm: return False
+        if spam_pref == "yes" and not has_spam:
+            return False
+
+    premium_pref = flt.get("premium", "any")
+    if premium_pref != "any":
+        has_premium = as_boolish(item.get("telegram_premium", item.get("premium")))
+        if premium_pref == "yes" and not has_premium:
+            return False
+        if premium_pref == "no" and has_premium:
+            return False
+
+    geo_pref = flt.get("geoblock", "any")
+    if geo_pref != "any":
+        geo_value = item.get("telegram_geo_block", item.get("geo_block", item.get("geoblock")))
+        has_geo = as_boolish(geo_value)
+        if geo_pref == "no" and has_geo:
+            return False
+        if geo_pref == "yes" and not has_geo:
+            return False
+
+    mail_pref = flt.get("login_mail", "any")
+    if mail_pref != "any":
+        mail_value = item.get("login_mail", item.get("email", item.get("has_email", item.get("telegram_email"))))
+        has_mail = as_boolish(mail_value)
+        if mail_pref == "yes" and not has_mail:
+            return False
+        if mail_pref == "no" and has_mail:
+            return False
+
     return True
 
-def filter_lzt_items(items, flt): return [i for i in items if lzt_item_matches_filters(i, flt)]
+def filter_lzt_items(items, flt):
+    return [item for item in items if lzt_item_matches_filters(item, flt)]
 
 def filter_lzt_eligible(items, daybreak="any"):
     out = []
@@ -553,18 +731,18 @@ def filter_lzt_eligible(items, daybreak="any"):
     return out
 
 def get_user_filters(uid):
-    default = {"spam":"any","geoblock":"no","offline":str(get_user_daybreak(uid)),
-               "login_mail":"any","premium":"any","sort":"az"}
-    if uid not in user_lzt_filters:
-        user_lzt_filters[uid] = default.copy()
+    default = {"spam": "no", "geoblock": "no", "offline": "any", "login_mail": "any", "premium": "any", "sort": "az", "item_sort": "price_low"}
+    if uid not in user_filters:
+        load_user_preferences(uid)
+    if uid not in user_filters:
+        user_filters[uid] = default.copy()
     else:
-        for k, v in default.items():
-            user_lzt_filters[uid].setdefault(k, v)
-        user_lzt_filters[uid]["offline"] = str(normalize_daybreak(user_lzt_filters[uid].get("offline")))
-    return user_lzt_filters[uid]
+        for key, value in default.items():
+            user_filters[uid].setdefault(key, value)
+    return user_filters[uid]
 
 def get_filter_key(flt):
-    return "_".join(str(flt.get(k,"any")) for k in ("spam","geoblock","offline","login_mail","premium"))
+    return "_".join(str(flt.get(k, "any")) for k in ("spam", "geoblock", "offline", "login_mail", "premium"))
 
 def _safe_daybreak(v):
     return _normalize_daybreak(v)
@@ -572,220 +750,234 @@ def _safe_daybreak(v):
 async def cache_lzt_stock_loop():
     global cached_lzt_stock
     sem = asyncio.Semaphore(max(1, LZT_CACHE_CONCURRENCY))
-    async def fetch_and_cache(cn, fkey):
+
+    async def fetch_and_cache(country_name, fkey):
         async with sem:
             try:
                 parts = fkey.split("_")
-                sp, gb, off, lm, pr = parts[0],parts[1],parts[2],parts[3],parts[4]
-                iso = LZT_COUNTRY_CATALOG.get(cn, ("US","🇺🇸","1"))[0]
-                # Daybreak is applied locally from each listing's edit_date (see lzt_item_matches_filters).
-                params = {"country[]":iso,"spam":sp if sp != "any" else None,
-                          "nsb":1,"pmin":0.01,"pmax":1000,"page":1,"per_page":40,
-                          "password":"no","currency":LZT_PRICE_CURRENCY}
-                if pr != "any": params["premium"] = pr
-                res = await fetch_lzt_stock_response(params, timeout_total=LZT_STOCK_TIMEOUT,
-                                                       max_retries=LZT_STOCK_RETRIES)
-                if fkey not in cached_lzt_stock: cached_lzt_stock[fkey] = {}
-                if res and 'items' in res:
-                    flt = {"spam":sp,"geoblock":gb,"offline":off,
-                           "login_mail":lm,"premium":pr}
-                    # Match tg sell.py: stock counts come from the /telegram items
-                    # after the configured listing filters. Do not require edit_date
-                    # to be present/older than 24h just to show stock.
-                    filtered = filter_lzt_items(res.get('items',[]), flt)
-                    if not filtered: cached_lzt_stock[fkey][cn] = (0, 0.0)
-                    else:
-                        cheapest = min(filtered, key=lambda x: float(x.get('price') or 99999))
-                        fp = lzt_final_inr_price(cheapest, get_lzt_markup(cn))
-                        cached_lzt_stock[fkey][cn] = (len(filtered), fp)
-                    cached_lzt_stock_at.setdefault(fkey, {})[cn] = time.monotonic()
-            except: pass
+                spam, geoblock, offline, login_mail, premium = parts[0], parts[1], parts[2], parts[3], parts[4]
+                data = await fetch_lzt_country_data_with_filters(country_name, spam, geoblock, offline, login_mail, premium)
+
+                if fkey not in cached_lzt_stock:
+                    cached_lzt_stock[fkey] = {}
+
+                # Keep older cached values when Server 1 is rate-limited or unavailable.
+                # Overwriting with zero/empty data during cooldown makes stock disappear.
+                if data is not None:
+                    cached_lzt_stock[fkey][country_name] = (data[1], data[2])
+                    cached_lzt_stock_at.setdefault(fkey, {})[country_name] = time.monotonic()
+                elif _lzt_blocked_until > time.monotonic():
+                    active_lzt_cache_targets.add(country_name)
+            except Exception:
+                if fkey not in cached_lzt_stock:
+                    cached_lzt_stock[fkey] = {}
+
     while True:
         try:
-            keys = list(active_filter_keys)
-            batch = max(1, LZT_CACHE_BATCH_SIZE // max(1, len(keys)))
-            tgts = list(active_lzt_cache_targets)[:batch]
-            if not tgts:
-                await asyncio.sleep(max(5, LZT_CACHE_IDLE_SECONDS)); continue
-            for c in tgts: active_lzt_cache_targets.discard(c)
-            await asyncio.gather(*[fetch_and_cache(c, k) for k in keys for c in tgts])
-        except Exception as e: log.error(f"cache loop: {e}")
+            keys_to_update = list(active_filter_keys)
+            country_batch_size = max(1, LZT_CACHE_BATCH_SIZE // max(1, len(keys_to_update)))
+            countries_to_update = list(active_lzt_cache_targets)[:country_batch_size]
+            if not countries_to_update:
+                await asyncio.sleep(max(5, LZT_CACHE_IDLE_SECONDS))
+                continue
+
+            for country in countries_to_update:
+                active_lzt_cache_targets.discard(country)
+
+            tasks = []
+            for fkey in keys_to_update:
+                for country in countries_to_update:
+                    tasks.append(fetch_and_cache(country, fkey))
+            await asyncio.gather(*tasks)
+        except Exception as e:
+            logger.error(f"Background Server 1 cache index failed: {e}")
         await asyncio.sleep(max(5, LZT_CACHE_IDLE_SECONDS))
 
 def lzt_market_price(item):
-    if not isinstance(item, dict): return None
+    if not isinstance(item, dict):
+        return None
+    raw_price = item.get("price_with_fee") or item.get("priceWithSellerFee") or item.get("price")
     try:
-        p = float(item.get("price_with_fee") or item.get("priceWithSellerFee") or item.get("price"))
-        return p if p > 0 else None
-    except: return None
+        price = float(raw_price)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
 
 def lzt_item_requires_password(item):
-    if not isinstance(item, dict): return False
-    for k in ("password","login_password","telegram_password","telegram_login_password",
-              "has_password","hasPassword","twofa","two_fa","2fa"):
-        v = item.get(k)
-        if v in (None, "", 0, "0", False, "None", "none", "no", "NO"): continue
+    if not isinstance(item, dict):
+        return False
+    password_keys = (
+        "password", "login_password", "telegram_password", "telegram_login_password",
+        "has_password", "hasPassword", "twofa", "two_fa", "2fa"
+    )
+    for key in password_keys:
+        value = item.get(key)
+        if value in (None, "", 0, "0", False, "None", "none", "no", "NO"):
+            continue
         return True
     return False
 
 def lzt_item_country_name(item, fallback=None):
     if isinstance(item, dict):
-        for k in ("country","telegram_country","country_name","countryName"):
-            v = item.get(k)
-            if v:
-                v = str(v).strip()
-                for name, (iso, _f, _c) in LZT_COUNTRY_CATALOG.items():
-                    if v.lower() in (name.lower(), iso.lower()): return name
+        for key in ("country", "telegram_country", "country_name", "countryName"):
+            value = item.get(key)
+            if value:
+                value = str(value).strip()
+                for name, (iso, _flag) in COUNTRY_CODES.items():
+                    if value.lower() in (name.lower(), iso.lower()):
+                        return name
+                matches = find_country_matches(value)
+                if matches:
+                    return matches[0]
         phone = item.get("phone") or item.get("telegram_phone") or item.get("login")
-        if phone: return get_country_info(str(phone))[0]
+        if phone:
+            return get_country_info(str(phone))[0]
     return fallback or "Unknown"
 
 def lzt_error_text(res):
-    if not isinstance(res, dict): return str(res or "")
-    return " | ".join(str(res[k]) for k in ("error","errors","error_description","message","detail") if res.get(k))
+    if not isinstance(res, dict):
+        return str(res or "")
+    parts = []
+    for key in ("error", "errors", "error_description", "message", "detail"):
+        value = res.get(key)
+        if value:
+            parts.append(str(value))
+    return " | ".join(parts)
 
 def lzt_purchase_has_error(res):
-    if not res: return True
-    if not isinstance(res, dict): return False
-    return any(res.get(k) for k in ("error","errors","error_description"))
+    if not res:
+        return True
+    if not isinstance(res, dict):
+        return False
+    for key in ("error", "errors", "error_description"):
+        value = res.get(key)
+        if value:
+            return True
+    return False
 
-def lzt_purchase_item_id(res, fb):
+def lzt_purchase_item_id(res, fallback_item_id):
     if isinstance(res, dict):
         item = res.get("item") or res.get("account") or res.get("telegram")
-        if isinstance(item, dict): return str(item.get("item_id") or item.get("id") or fb)
-        for k in ("item_id","id"):
-            if res.get(k): return str(res.get(k))
-    return str(fb)
+        if isinstance(item, dict):
+            return str(item.get("item_id") or item.get("id") or fallback_item_id)
+        for key in ("item_id", "id"):
+            if res.get(key):
+                return str(res.get(key))
+    return str(fallback_item_id)
 
 def lzt_updated_market_price_from_error(res):
-    m = re.search(r"costs now\s+([0-9]+(?:\.[0-9]+)?)", lzt_error_text(res), re.IGNORECASE)
-    if m:
-        try: return float(m.group(1))
-        except: return None
+    text = lzt_error_text(res)
+    match = re.search(r"costs now\s+([0-9]+(?:\.[0-9]+)?)", text, re.IGNORECASE)
+    if match:
+        try:
+            return float(match.group(1))
+        except (TypeError, ValueError):
+            return None
     return None
 
 def lzt_should_retry_purchase(res):
-    t = lzt_error_text(res).lower()
-    return "retry_request" in t or "retry request" in t
+    text = lzt_error_text(res).lower()
+    return "retry_request" in text or "retry request" in text
 
 async def lzt_fast_buy_item(item_id, market_price):
-    cp = market_price; last = None
+    current_price = market_price
+    last_res = None
     for attempt in range(1, max(1, LZT_FAST_BUY_RETRIES) + 1):
-        body = {"price": cp} if cp is not None else None
-        last = await lzt_request('POST', f"/{item_id}/fast-buy",
-                                 params={"currency": LZT_PRICE_CURRENCY}, data=body, return_error=True)
-        if last and not lzt_purchase_has_error(last): return last
-        updated = lzt_updated_market_price_from_error(last)
-        if updated and updated > 0:
-            cp = updated; await asyncio.sleep(0.5); continue
-        if not lzt_should_retry_purchase(last): return last
+        body = {"price": current_price} if current_price is not None else None
+        last_res = await lzt_request('POST', f"/{item_id}/fast-buy", params=lzt_currency_params(), data=body, return_error=True)
+        if last_res and not lzt_purchase_has_error(last_res):
+            return last_res
+
+        updated_price = lzt_updated_market_price_from_error(last_res)
+        if updated_price and updated_price > 0:
+            current_price = updated_price
+            await asyncio.sleep(0.5)
+            continue
+
+        if not lzt_should_retry_purchase(last_res):
+            return last_res
         await asyncio.sleep(min(3, 0.5 + (attempt * 0.1)))
-    return last
+    return last_res
 
-def normalize_lzt_phone(raw, fb):
-    p = str(raw or "").strip()
-    if not p or p.startswith("LZT_"): return f"Hidden-{fb}"
-    c = p.replace(" ", "")
-    return f"+{c.lstrip('+')}" if c.lstrip("+").isdigit() else p
+def normalize_lzt_phone(raw_phone, fallback_item_id):
+    phone = str(raw_phone or "").strip()
+    if not phone or phone.startswith("LZT_"):
+        return f"Hidden-{fallback_item_id}"
+    compact = phone.replace(" ", "")
+    return f"+{compact.lstrip('+')}" if compact.lstrip("+").isdigit() else phone
 
-async def try_lzt_reset_authorizations(item_id, attempts=None, wait=None):
-    att = max(1, attempts if attempts is not None else LZT_RESET_AUTH_RETRIES)
-    w = max(0.0, wait if wait is not None else LZT_RESET_AUTH_WAIT)
-    last_err = ""
-    for i in range(1, att + 1):
-        try:
-            res = await lzt_request(
-                'POST', f"/{item_id}/telegram-reset-authorizations",
-                timeout_total=15, max_retries=2, return_error=True
-            )
-            if isinstance(res, dict):
-                if res.get('errors') or res.get('error') or res.get('error_description'):
-                    last_err = lzt_error_text(res) or str(res)
-                    log.warning(f"reset_auth attempt {i}/{att} failed {item_id}: {last_err}")
-                else:
-                    log.info(f"✅ reset_auth OK for {item_id}")
-                    return True, ""
-            else:
-                last_err = f"Unexpected response type: {type(res).__name__}"
-                log.warning(f"reset_auth attempt {i}/{att} {item_id}: {last_err}")
-        except Exception as e:
-            last_err = f"{type(e).__name__}: {e}"
-            log.error(f"reset_auth exception {i}/{att} {item_id}: {last_err}")
-        if i < att: await asyncio.sleep(w * i)
-    return False, last_err
+async def try_lzt_reset_authorizations(item_id):
+    try:
+        res = await lzt_request('POST', f"/{item_id}/telegram-reset-authorizations")
+        if isinstance(res, dict) and res.get('errors'):
+            logger.info("Server 1 authorization reset skipped for item %s: %s", item_id, res.get('errors'))
+            return False
+        return bool(res)
+    except Exception as ex:
+        logger.info("Server 1 authorization reset failed for item %s: %s", item_id, ex)
+        return False
 
 async def get_verified_lzt_otp(item_id, attempts=3, delay=1.5):
-    def collect(v, pk="", cands=None, d=0):
-        if cands is None: cands = []
-        if v is None or d > 8: return cands
-        trusted = {"code","otp","login_code","telegram_login_code","telegramLoginCode"}
-        texts = {"message","text","sms","telegram_message"}
-        cont = {"data","item","telegram","response","result","codes"}
-        kn = str(pk or "")
-        if isinstance(v, dict):
-            for k, n in v.items():
-                ks = str(k)
-                if ks in trusted or ks in texts: collect(n, ks, cands, d+1)
-                elif ks in cont: collect(n, ks, cands, d+1)
-            return cands
-        if isinstance(v, (list, tuple)):
-            if kn in cont or kn in trusted or kn in texts:
-                for i in v: collect(i, kn, cands, d+1)
-            return cands
-        if kn not in trusted and kn not in texts and kn != "codes": return cands
-        tv = str(v)
-        if "login detected" in tv.lower(): return cands
-        m = re.search(OTP_REGEX, tv)
-        if m:
-            prio = 100 if kn in trusted else 50
-            cands.append((0, prio, m.group(0)))
-        return cands
-    def extract(res):
-        c = collect(res)
-        if not c: return None
-        c.sort(key=lambda i: (i[0], i[1]), reverse=True)
-        return c[0][2]
-    seen = []; last = None
+    """Fetch Server 1 OTP more than once and always return a found code.
+
+    A code seen twice is marked verified. If Server 1 only returns it once
+    before a transient error/rate-limit, the bot still returns that latest code
+    instead of hiding it from the buyer.
+    """
+    seen = []
+    last_response = None
     for _ in range(max(1, attempts)):
         res = await lzt_request('GET', f"/{item_id}/telegram-login-code")
-        last = res
-        code = extract(res)
+        last_response = res
+        code = extract_lzt_otp(res)
         if code:
             seen.append(code)
-            if seen.count(code) >= 2 or attempts == 1: return code, True, res
+            if seen.count(code) >= 2 or attempts == 1:
+                return code, True, res
         await asyncio.sleep(delay)
-    return (seen[-1], False, last) if seen else (None, False, last)
+    return (seen[-1], False, last_response) if seen else (None, False, last_response)
 
-def country_slug(name): return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+def country_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 def find_country_by_slug(slug):
-    n = slug.strip().lower().replace("_", "-")
-    for name in LZT_COUNTRY_CATALOG:
-        if country_slug(name) == n: return name
-    matches = find_country_matches(n.replace("-", " "))
+    normalized = slug.strip().lower().replace("_", "-")
+    for name in COUNTRY_CODES:
+        if country_slug(name) == normalized:
+            return name
+    matches = find_country_matches(normalized.replace("-", " "))
     return matches[0] if matches else None
 
 def get_country_button_code(name):
-    if name == "India": return "IND"
-    return LZT_COUNTRY_CATALOG.get(name, ("","",""))[0] or name[:3].upper()
+    special = {"India": "IND"}
+    if name in special:
+        return special[name]
+    return COUNTRY_CODES.get(name, ("", ""))[0] or name[:3].upper()
 
 def country_button_label(name, price_text=None, include_phone=True):
-    iso, flag, call = LZT_COUNTRY_CATALOG.get(name, ("","🌍",""))
-    short = get_country_button_code(name)
-    parts = [flag, short]
-    if include_phone and call: parts.append(f"+{call}")
+    iso_code, flag = COUNTRY_CODES.get(name, ("", "🌍"))
+    short_name = get_country_button_code(name)
+    calling = CALLING_CODES.get(name, "")
+    parts = [flag, short_name]
+    if include_phone and calling:
+        parts.append(f"+{calling}")
     label = " ".join(parts)
-    if price_text is not None: label = f"{label} | {price_text}"
+    if price_text is not None:
+        label = f"{label} | {price_text}"
     return label
 
 def find_country_matches(query):
     q = query.strip().lower().replace("+", "")
-    if not q: return []
+    if not q:
+        return []
     exact, partial = [], []
-    for name, (iso, flag, call) in LZT_COUNTRY_CATALOG.items():
-        tokens = {name.lower(), iso.lower(), call.lower()}
-        if q in tokens or (q.isdigit() and call.startswith(q)): exact.append(name)
-        elif q in name.lower() or iso.lower().startswith(q) or (q.isdigit() and q in call): partial.append(name)
+    for name, (iso, flag) in COUNTRY_CODES.items():
+        calling = CALLING_CODES.get(name, "")
+        tokens = {name.lower(), iso.lower(), calling.lower()}
+        if q in tokens or (q.isdigit() and calling.startswith(q)):
+            exact.append(name)
+        elif q in name.lower() or iso.lower().startswith(q) or (q.isdigit() and q in calling):
+            partial.append(name)
     return sorted(dict.fromkeys(exact + partial))
 
 def resolve_lzt_user_refresh(uid, key):
@@ -801,6 +993,237 @@ def resolve_lzt_user_refresh(uid, key):
 # CROSS-MODULE IMPORTS (kept at bottom so circular references between
 # modules resolve safely — every definition above already exists).
 # ============================================================
+# tg_sell.py Server 1 logic (same functions) + small adapters
+# ============================================================
+
+def lzt_currency_params(extra=None):
+    params = dict(extra or {})
+    params.setdefault("currency", LZT_PRICE_CURRENCY)
+    return params
+
+def lzt_candidate_timestamp(container):
+    if not isinstance(container, dict):
+        return 0
+    for key in ("date", "time", "created_at", "createdDate", "timestamp"):
+        value = container.get(key)
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+def collect_lzt_otp_candidates(value, parent_key="", candidates=None, depth=0):
+    """Collect OTP candidates from Server 1 response without matching phones/dates.
+
+    Server 1 can return codes as top-level fields, nested data/result dictionaries, or
+    as a `codes` list like: {"codes": [{"code": "48492", "date": ...}]}.
+    This walker only scans trusted OTP/message fields, so large item payloads do
+    not accidentally turn phone numbers, Telegram IDs, or dates into OTPs.
+    """
+    if candidates is None:
+        candidates = []
+    if value is None or depth > 8:
+        return candidates
+
+    trusted_keys = {"code", "otp", "login_code", "telegram_login_code", "telegramLoginCode"}
+    text_keys = {"message", "text", "sms", "telegram_message"}
+    container_keys = {"data", "item", "telegram", "response", "result", "codes"}
+    key_name = str(parent_key or "")
+
+    if isinstance(value, dict):
+        ts = lzt_candidate_timestamp(value)
+        for key, nested in value.items():
+            key_str = str(key)
+            if key_str in trusted_keys or key_str in text_keys:
+                before = len(candidates)
+                collect_lzt_otp_candidates(nested, key_str, candidates, depth + 1)
+                if ts:
+                    for pos in range(before, len(candidates)):
+                        code_ts, priority, code = candidates[pos]
+                        if code_ts == 0:
+                            candidates[pos] = (ts, priority, code)
+            elif key_str in container_keys:
+                collect_lzt_otp_candidates(nested, key_str, candidates, depth + 1)
+        return candidates
+
+    if isinstance(value, (list, tuple)):
+        if key_name in container_keys or key_name in trusted_keys or key_name in text_keys:
+            for index, item in enumerate(value):
+                before = len(candidates)
+                collect_lzt_otp_candidates(item, key_name, candidates, depth + 1)
+                # Preserve API order as a weak freshness signal if no date exists.
+                for pos in range(before, len(candidates)):
+                    ts, priority, code = candidates[pos]
+                    if ts == 0:
+                        candidates[pos] = (index + 1, priority, code)
+        return candidates
+
+    if key_name not in trusted_keys and key_name not in text_keys and key_name != "codes":
+        return candidates
+
+    text_val = str(value)
+    if "login detected" in text_val.lower():
+        return candidates
+    match = re.search(OTP_REGEX, text_val)
+    if match:
+        priority = 100 if key_name in trusted_keys else 50
+        candidates.append((0, priority, match.group(0)))
+    return candidates
+
+def extract_lzt_otp(res):
+    candidates = collect_lzt_otp_candidates(res)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates[0][2]
+
+def lzt_masked_url(endpoint, params=None):
+    query = urllib.parse.urlencode(params or {}, doseq=True)
+    return f"{endpoint}?{query}" if query else endpoint
+
+def lzt_response_summary(res):
+    if not isinstance(res, dict):
+        return type(res).__name__
+    parts = []
+    if "items" in res and isinstance(res.get("items"), list):
+        parts.append(f"items={len(res.get('items') or [])}")
+    for key in ("totalItems", "total", "count", "item_id", "id", "http_status"):
+        if key in res:
+            parts.append(f"{key}={res.get(key)}")
+    if not parts and "item" in res:
+        parts.append("item=yes")
+    if not parts and any(k in res for k in ("error", "errors", "message")):
+        parts.append("error=yes")
+    return ", ".join(parts) if parts else "ok"
+
+def lzt_sync_request(method, url, headers, params=None, data=None, timeout_total=None, return_error=False, proxy=None):
+    method = str(method or "GET").upper()
+    timeout_total = float(timeout_total or LZT_REQUEST_TIMEOUT)
+    request_url = url
+    if params:
+        request_url = f"{url}?{urllib.parse.urlencode(params, doseq=True)}"
+    body = None
+    if method != "GET" and data is not None:
+        body = json.dumps(data).encode("utf-8")
+    req = urllib.request.Request(request_url, data=body, headers=headers, method=method)
+    opener = None
+    if proxy:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    try:
+        open_call = opener.open if opener else urllib.request.urlopen
+        with open_call(req, timeout=timeout_total) as response:
+            text = response.read().decode("utf-8", errors="replace")
+            return json.loads(text) if text else {}
+    except urllib.error.HTTPError as ex:
+        text = ex.read().decode("utf-8", errors="replace")
+        if return_error:
+            try:
+                err = json.loads(text) if text else {}
+            except Exception:
+                err = {"error": text}
+            if not isinstance(err, dict):
+                err = {"error": str(err)}
+            err["http_status"] = ex.code
+            if ex.code == 429:
+                err["retry_after"] = parse_lzt_retry_after(ex.headers) or parse_lzt_retry_after_body(text) or LZT_RATE_LIMIT_COOLDOWN
+            return err
+        raise
+
+async def lzt_fallback_request(method, url, headers, params=None, data=None, timeout_total=None, return_error=False):
+    await wait_lzt_rate_limit()
+    try:
+        return await asyncio.to_thread(
+            lzt_sync_request, method, url, headers, params, data, timeout_total, return_error, LZT_PROXY or None
+        )
+    except urllib.error.HTTPError as ex:
+        if ex.code == 429:
+            wait_for = await apply_lzt_rate_limit_cooldown(parse_lzt_retry_after(ex.headers))
+            if return_error:
+                return {"error": "rate limited", "http_status": 429, "retry_after": wait_for}
+            return None
+        raise
+
+async def fetch_lzt_country_data_with_filters(country_name, spam, geoblock, offline, login_mail, premium):
+    iso_code = COUNTRY_CODES.get(country_name, ("US", "🇺🇸"))[0]
+    params = {
+        "country[]": iso_code,
+        "spam": spam if spam != "any" else None,
+        "nsb": 1,
+        "pmin": 0.01,
+        "pmax": 1000,
+        "page": 1,
+        "per_page": 40,
+        "password": "no",
+        "currency": LZT_PRICE_CURRENCY
+    }
+    if offline != "any":
+        params["daybreak"] = int(offline)
+    if premium != "any":
+        params["premium"] = premium
+
+    res = await fetch_lzt_stock_response(params, timeout_total=LZT_STOCK_TIMEOUT, max_retries=LZT_STOCK_RETRIES)
+    if lzt_is_rate_limited_response(res):
+        return None
+    if isinstance(res, dict) and 'items' in res and not res.get('items') and iso_code:
+        params["country[]"] = country_name
+        res = await fetch_lzt_stock_response(params, timeout_total=LZT_STOCK_TIMEOUT, max_retries=1)
+        if lzt_is_rate_limited_response(res):
+            return None
+
+    if not res or 'items' not in res:
+        return None
+    if len(res.get('items') or []) == 0:
+        return (country_name, 0, 0.0)
+
+    flt = {"spam": spam, "geoblock": geoblock, "offline": offline, "login_mail": login_mail, "premium": premium}
+    filtered_items = filter_lzt_items(res['items'], flt)
+    if not filtered_items:
+        return (country_name, 0, 0.0)
+    count = res.get('totalItems', len(filtered_items)) if len(filtered_items) == len(res['items']) else len(filtered_items)
+    parsed_items = sorted(filtered_items, key=lambda x: float(x.get('price') or x.get('priceWithSellerFee') or x.get('price_with_fee') or 99999))
+    item0 = parsed_items[0]
+
+    markup = get_lzt_markup(country_name)
+    final_price = lzt_final_inr_price(item0, markup)
+    return (country_name, count, final_price)
+
+logger = _logging.getLogger("villagee.server1")
+_off = ("0", "false", "no", "off")
+LZT_HTTP_FALLBACK = os.getenv("LZT_HTTP_FALLBACK", "1").strip().lower() not in _off
+LZT_REQUEST_DEBUG = os.getenv("LZT_REQUEST_DEBUG", "1").strip().lower() not in _off
+P_WARN = "⚠️"
+
+def get_usdt_rate():
+    return float(_db_get_rate())
+
+def get_rate(key, default):
+    try: return float(get_setting(key, default) or default)
+    except (TypeError, ValueError): return default
+
+async def send_admin_error(msg, trace=""):
+    logger.error("%s | %s", msg, str(trace)[:500])
+def user_refresh_wait(uid, key):
+    now = time.monotonic()
+    cooldown_key = (uid, key)
+    last = user_refresh_cooldown.get(cooldown_key, 0.0)
+    remaining = USER_REFRESH_COOLDOWN - (now - last)
+    if remaining > 0:
+        return remaining
+    user_refresh_cooldown[cooldown_key] = now
+    return 0.0
+
+def load_user_preferences(uid):
+    try:
+        raw = get_setting(f"lzt_pref_{uid}", "")
+        if raw: user_filters[uid] = _json.loads(raw)
+    except Exception as e:
+        logger.warning("load prefs: %s", e)
+
+def save_user_preferences(uid):
+    try: set_setting(f"lzt_pref_{uid}", _json.dumps(user_filters.get(uid, {})))
+    except Exception as e: logger.warning("save prefs: %s", e)
+
+# ============================================================
 from config import (
     DAYBREAK_OPTIONS, DEFAULT_DAYBREAK, LAST_EDIT_MIN_AGE_SECONDS,
     daybreak_label, daybreak_seconds, normalize_daybreak,
@@ -810,12 +1233,18 @@ from config import (
     LZT_REQUEST_TIMEOUT, LZT_RESET_AUTH_RETRIES, LZT_RESET_AUTH_WAIT, LZT_STOCK_RETRIES,
     LZT_STOCK_TIMEOUT, LZT_TOKEN, OTP_REGEX, STOCK_CACHE_TTL, USER_REFRESH_COOLDOWN, log
 )
-from context import cur
+from context import cur, current_ctx
 from countries import get_country_info
-from database import get_rate, get_setting, set_setting
+from database import get_rate as _db_get_rate, get_setting, set_setting
 from emojis import emo
 from state import (
     active_filter_keys, active_lzt_cache_targets, active_lzt_stock_requests,
     cached_lzt_stock, cached_lzt_stock_at, cached_lzt_stock_response_at,
     cached_lzt_stock_responses, user_lzt_filters, user_refresh_cooldown
 )
+
+
+# Names used by the tg_sell.py functions
+COUNTRY_CODES = {n: (v[0], v[1]) for n, v in LZT_COUNTRY_CATALOG.items()}
+CALLING_CODES = {n: v[2] for n, v in LZT_COUNTRY_CATALOG.items()}
+user_filters = user_lzt_filters

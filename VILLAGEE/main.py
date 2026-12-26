@@ -28,6 +28,14 @@ logging.basicConfig(
 log = logging.getLogger("villagee.main")
 
 
+# MongoDB settings may be kept in .env
+if os.path.exists(".env"):
+    with open(".env", encoding="utf-8") as _f:
+        for _line in _f:
+            _k, _sep, _v = _line.strip().partition("=")
+            if _sep and _k.strip() in ("MONGO_URI", "MONGO_DB_NAME"):
+                os.environ.setdefault(_k.strip(), _v.strip().strip('"'))
+
 # ============================================================
 # CONFIG
 # ============================================================
@@ -62,6 +70,9 @@ def _bot_thread_target():
 # MAIN
 # ============================================================
 def main():
+    import mongo_store
+    mongo_store.start()          # restore data before any DB is opened
+
     from config import BOT_TOKEN, ORDER_PREFIX, STORE_HEADER
     from context import BOTS_CONFIG_FILE, MASTER_OWNER_ID
     from utils import QR_AVAILABLE
@@ -131,6 +142,8 @@ def main():
         )
     except KeyboardInterrupt:
         print("\n🛑 Shutting down...")
+    finally:
+        mongo_store.sync_now()
 
 
 if __name__ == "__main__":

@@ -249,12 +249,17 @@ class BotContext:
         except Exception as e:
             log.warning(f"daily statement start @{self.username}: {e}")
 
+        import itachi_pay
+        tok = _current_bot.set(self)
         await app.start()
+        try: itachi_pay.resume()
+        finally: _current_bot.reset(tok)
         await app.updater.start_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
         self.started = True
 
     async def stop(self):
         if not self.started: return
+        import itachi_pay; itachi_pay.stop_watchers(self.username)
         if getattr(self, "report_task", None):
             try:
                 self.report_task.cancel()

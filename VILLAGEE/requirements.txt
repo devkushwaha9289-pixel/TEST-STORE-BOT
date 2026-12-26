@@ -9,3 +9,4 @@ qrcode[pil]
 requests
 telethon
 uvicorn[standard]
+pymongo[srv]

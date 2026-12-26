@@ -15,7 +15,7 @@ def _late_answer(data):
     """Buttons whose handler may show an alert (must be the FIRST q.answer)."""
     return (data in ("noop", "wa_notify", "verify_join", "osint_show_docs", "dep_upi", "dep_paytm",
                      "dep_manual_upi", "bc_done", "lzt_all_countries", "lzt_refresh")
-            or data.startswith(("pkp_", "mkp_", "kp_", "bc_", "adm_", "manup_", "oakp_", "dep_acc|", "dep_rej|")))
+            or data.startswith(("itx", "lzt_", "flt_chg|", "s1k|", "pkp_", "mkp_", "kp_", "bc_", "adm_", "manup_", "oakp_", "dep_acc|", "dep_rej|")))
 
 
 def _recover_keypad_state(q, uid, step):
@@ -117,13 +117,21 @@ async def _on_callback_impl(update, context):
             await send_force_join_prompt(uid, miss)
         return
 
+    if data.startswith("itx|"):
+        await itachi_pay.handle(update, data); return
+    if data.startswith("itxa|") or data.startswith(("adm_gmail", "adm_paytm", "adm_manual", "adm_ptx", "adm_toggle_paytm",
+                                                   "adm_toggle_fampay", "adm_toggle_manual")):
+        await itachi_pay.admin_menu(update, data); return
+    if data == "recharge" or data.startswith(("dep_upi", "dep_paytm", "dep_manual_upi", "depm_", "check_paytm_",
+                                              "pkp_", "mkp_")):
+        await itachi_pay.view_recharge(update); return
+    itachi_pay.clear(uid)
     if data == "home": await view_home(update); return
     if data == "profile": await view_profile(update); return
     if data == "balance": await view_balance(update); return
-    if data == "recharge": await view_recharge(update); return
     if data == "refer": await view_refer(update); return
     if data == "support": await view_support(update); return
-    if data == "buy1": await view_buy1_lzt(update, 1); return
+    if data == "buy1": await handle_server1(update, data); return
     if data == "buy2": await view_buy2(update); return
     if data == "buy3": await view_buy3(update); return
     if data == "buywa": await view_buywa(update); return
@@ -276,104 +284,8 @@ async def _on_callback_impl(update, context):
     if data.startswith("fprod_buy:"): await process_file_purchase(update, int(data.split(":")[1])); return
     if data.startswith("fprod:"): await view_file_product(update, int(data.split(":")[1])); return
 
-    if data.startswith("lzt_pg|"):
-        try: page = int(data.split("|")[1])
-        except: page = 1
-        await _render_lzt_country_page(update, uid, page); return
-    if data.startswith("lzt_chk|"):
-        p = data.split("|"); await view_lzt_country(update, p[1], int(p[2]) if len(p) > 2 else 1); return
-    if data.startswith("lzt_view|"):
-        p = data.split("|"); await view_lzt_product(update, p[1], p[2] if len(p) > 2 else None); return
-    if data.startswith("lzt_buy|"):
-        p = data.split("|"); await process_lzt_buy(update, p[1], p[2], p[3]); return
-    if data.startswith("lzt_mass_buy|"):
-        p = data.split("|"); await process_lzt_mass_buy(update, p[1], p[2], p[3]); return
-    if data.startswith("lzt_get_otp|"): await handle_lzt_get_otp(update, data.split("|", 1)[1]); return
-    if data == "lzt_all_countries":
-        try: await q.answer("Sending...")
-        except: pass
-        await view_lzt_all_countries(update); return
-    if data == "lzt_search_country":
-        lzt_search_state[uid] = True
-        await q.message.reply_text(f"<b>{emo('🔍')} SEARCH COUNTRY</b>\n\nSend name/code/+91:",
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[ibtn("BACK","buy1",emoji="🔙",style="primary")]]))
-        return
-    if data == "lzt_toggle_filters":
-        flt = get_user_filters(uid)
-        ss = "🟢 NO SPAM" if flt["spam"]=="no" else ("🔴 SPAM" if flt["spam"]=="yes" else "🔵 ANY")
-        gs = "🟢 NO GEO" if flt["geoblock"]=="no" else ("🔴 GEO" if flt["geoblock"]=="yes" else "🔵 ANY")
-        ms = "🟢 MAIL" if flt["login_mail"]=="yes" else ("🔴 NO MAIL" if flt["login_mail"]=="no" else "🔵 ANY")
-        ds = "🗓️ " + daybreak_label(flt.get('offline'))
-        ps = "🟢 PREM" if flt["premium"]=="yes" else ("🔴 NO PREM" if flt["premium"]=="no" else "🔵 ANY")
-        kb = InlineKeyboardMarkup([
-            [ibtn(f"Spam: {ss}","lzt_flt|spam",emoji="🚫",style="primary")],
-            [ibtn(f"Geo: {gs}","lzt_flt|geoblock",emoji="🌍",style="primary")],
-            [ibtn(f"Mail: {ms}","lzt_flt|login_mail",emoji="📧",style="primary")],
-            [ibtn(f"Prem: {ps}","lzt_flt|premium",emoji="💎",style="primary")],
-            [ibtn(f"Daybreak: {ds}","lzt_flt|offline",emoji="🗓️",style="primary")],
-            [ibtn("✅ Apply","buy1",emoji="✅",style="success"),
-             ibtn("🔄 Refresh","lzt_refresh",emoji="🔄",style="primary")],
-            [ibtn("HOME","home",emoji="🏠",style="primary")]])
-        try: await q.edit_message_text("<b>⚙️ Filters</b>", parse_mode="HTML", reply_markup=kb)
-        except: pass
-        return
-    if data.startswith("lzt_flt|"):
-        at = data.split("|", 1)[1]
-        flt = get_user_filters(uid)
-        if at == "spam": flt["spam"] = "yes" if flt["spam"]=="no" else ("any" if flt["spam"]=="yes" else "no")
-        elif at == "geoblock": flt["geoblock"] = "yes" if flt["geoblock"]=="no" else ("any" if flt["geoblock"]=="yes" else "no")
-        elif at == "login_mail": flt["login_mail"] = "no" if flt["login_mail"]=="yes" else ("any" if flt["login_mail"]=="no" else "yes")
-        elif at == "premium": flt["premium"] = "no" if flt["premium"]=="yes" else ("any" if flt["premium"]=="no" else "yes")
-        elif at == "offline":
-            cv = _safe_daybreak(flt.get("offline"))
-            idx = DAYBREAK_OPTIONS.index(cv) if cv in DAYBREAK_OPTIONS else 0
-            nx = DAYBREAK_OPTIONS[(idx + 1) % len(DAYBREAK_OPTIONS)]
-            flt["offline"] = str(nx); set_user_daybreak(uid, nx)
-        active_filter_keys.add(get_filter_key(flt))
-        ss = "🟢 NO SPAM" if flt["spam"]=="no" else ("🔴 SPAM" if flt["spam"]=="yes" else "🔵 ANY")
-        gs = "🟢 NO GEO" if flt["geoblock"]=="no" else ("🔴 GEO" if flt["geoblock"]=="yes" else "🔵 ANY")
-        ms = "🟢 MAIL" if flt["login_mail"]=="yes" else ("🔴 NO MAIL" if flt["login_mail"]=="no" else "🔵 ANY")
-        ds = "🗓️ " + daybreak_label(flt.get('offline'))
-        ps = "🟢 PREM" if flt["premium"]=="yes" else ("🔴 NO PREM" if flt["premium"]=="no" else "🔵 ANY")
-        kb = InlineKeyboardMarkup([
-            [ibtn(f"Spam: {ss}","lzt_flt|spam",emoji="🚫",style="primary")],
-            [ibtn(f"Geo: {gs}","lzt_flt|geoblock",emoji="🌍",style="primary")],
-            [ibtn(f"Mail: {ms}","lzt_flt|login_mail",emoji="📧",style="primary")],
-            [ibtn(f"Prem: {ps}","lzt_flt|premium",emoji="💎",style="primary")],
-            [ibtn(f"Daybreak: {ds}","lzt_flt|offline",emoji="🗓️",style="primary")],
-            [ibtn("✅ Apply","buy1",emoji="✅",style="success"),
-             ibtn("🔄 Refresh","lzt_refresh",emoji="🔄",style="primary")]])
-        try: await q.edit_message_text("<b>⚙️ Filters</b>", parse_mode="HTML", reply_markup=kb)
-        except: pass
-        return
-    if data == "lzt_sort_menu":
-        flt = get_user_filters(uid); cur_ = flt.get("sort", "az")
-        lb = {"az":"A-Z","price_low":"Price ↑","price_high":"Price ↓",
-              "stock_low":"Stock ↑","stock_high":"Stock ↓"}
-        def mk(m): return "✅ " if cur_ == m else ""
-        kb = InlineKeyboardMarkup([
-            [ibtn(f"{mk('az')}A-Z","lzt_sort|az",style="primary")],
-            [ibtn(f"{mk('price_low')}Price ↑","lzt_sort|price_low",style="primary")],
-            [ibtn(f"{mk('price_high')}Price ↓","lzt_sort|price_high",style="primary")],
-            [ibtn(f"{mk('stock_low')}Stock ↑","lzt_sort|stock_low",style="primary")],
-            [ibtn(f"{mk('stock_high')}Stock ↓","lzt_sort|stock_high",style="primary")],
-            [ibtn("BACK","buy1",emoji="🔙",style="primary")]])
-        try: await q.edit_message_text(f"<b>↕️ Sort — {lb.get(cur_,'A-Z')}</b>",
-                                        parse_mode="HTML", reply_markup=kb)
-        except: pass
-        return
-    if data.startswith("lzt_sort|"):
-        m = data.split("|", 1)[1]
-        if m not in ("az","price_low","price_high","stock_low","stock_high"): return
-        get_user_filters(uid)["sort"] = m
-        await _render_lzt_country_page(update, uid, 1); return
-    if data == "lzt_refresh":
-        active_filter_keys.add(get_filter_key(get_user_filters(uid)))
-        active_lzt_cache_targets.update(list(LZT_COUNTRY_CATALOG.keys())[:20])
-        try: await q.answer("Refresh queued")
-        except: pass
-        await _render_lzt_country_page(update, uid, 1); return
+    if data.startswith(("lzt_", "srv_1_pg|", "flt_chg|", "s1k|")):
+        await handle_server1(update, data); return
 
     if data == "dep_upi":
         if get_setting('fampay_status', 'on') != 'on':
@@ -649,10 +561,8 @@ from osint import get_osint_docs_file_id
 from payments import handle_upi_check, handle_utr_enter, keypad_kb, show_upi_qr
 from paytm import handle_paytm_check, show_paytm_qr
 from rich_ui import _tg_post
-from server1 import (
-    _render_lzt_country_page, handle_lzt_get_otp, process_lzt_buy, process_lzt_mass_buy,
-    view_buy1_lzt, view_lzt_all_countries, view_lzt_country, view_lzt_product
-)
+import itachi_pay
+from server1 import handle_server1
 from server2 import (
     process_purchase, view_buy2, view_country_items, view_product_detail,
     view_server_section

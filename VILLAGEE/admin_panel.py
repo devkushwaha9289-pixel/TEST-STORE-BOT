@@ -146,53 +146,8 @@ async def _render_tx_page(update, uid, page, s, e, title, kind, provider=None):
 # PAYMENT METHODS
 # ============================================================
 async def view_admin_payment_methods(update):
-    """Plain Telegram inline-only payment settings screen.
-
-    Deliberately avoids rich-message editing so callback buttons work on every
-    configured bot/client and on normal Telegram Bot API deployments.
-    """
-    uid = update.effective_user.id
-    if not is_admin(uid): return
-    fs = get_setting('fampay_status', 'on') == 'on'
-    ps = get_setting('paytm_status', 'on') == 'on'
-    ms = get_setting('manual_upi_status', 'on') == 'on'
-    text = (
-        "<b>💳 PAYMENT METHODS</b>\n\n"
-        f"⚡ FamPay Automatic: <b>{'ON' if fs else 'OFF'}</b>\n"
-        f"💳 Paytm Automatic: <b>{'ON' if ps else 'OFF'}</b>\n"
-        f"📄 UPI Manual: <b>{'ON' if ms else 'OFF'}</b>\n\n"
-        f"🏦 FamPay UPI: <code>{escape((get_fampay_upi_id() or 'NOT SET')[:64])}</code>\n"
-        f"💳 Paytm UPI: <code>{escape((get_paytm_upi_id() or 'NOT SET')[:64])}</code>\n"
-        f"🆔 Paytm MID: <code>{escape((get_paytm_mid() or 'NOT SET')[:64])}</code>\n"
-        f"📄 Manual UPI: <code>{escape((get_manual_upi_id() or 'NOT SET')[:64])}</code>"
-    )
-    rows = [
-        [ibtn(f"FAMPAY AUTOMATIC: {'ON' if fs else 'OFF'}", "adm_toggle_fampay", emoji="⚡", style="success" if fs else "danger")],
-        [ibtn(f"PAYTM AUTOMATIC: {'ON' if ps else 'OFF'}", "adm_toggle_paytm", emoji="💳", style="success" if ps else "danger")],
-        [ibtn(f"UPI MANUAL: {'ON' if ms else 'OFF'}", "adm_toggle_manual_upi", emoji="📄", style="success" if ms else "danger")],
-        [ibtn("SET FAMPAY UPI", "adm_gmail_set_upi", emoji="🏦", style="primary")],
-        [ibtn("SET PAYTM UPI", "adm_paytm_set_upi", emoji="💳", style="primary"),
-         ibtn("SET PAYTM MID", "adm_paytm_set_mid", emoji="🆔", style="primary")],
-        [ibtn("SET MANUAL UPI", "adm_manual_upi_set", emoji="📄", style="primary")],
-        [ibtn("FAMPAY DETAILS", "adm_gmail_menu", emoji="⚙️", style="primary")],
-        [ibtn("PAYTM TODAY TX", "adm_ptx_today", emoji="📅", style="success"),
-         ibtn("PAYTM MONTH TX", "adm_ptx_month", emoji="📆", style="success")],
-        [ibtn("PAYTM LAST MONTH", "adm_ptx_last", emoji="🗓️", style="success")],
-        [ibtn("BACK", "admin_panel", emoji="🔙", style="primary")],
-    ]
-    markup = InlineKeyboardMarkup(rows)
-    q = getattr(update, 'callback_query', None)
-    try:
-        if q and q.message:
-            await q.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
-        else:
-            await update.message.reply_text(text, parse_mode="HTML", reply_markup=markup)
-    except Exception:
-        try:
-            await q.message.reply_text(text, parse_mode="HTML", reply_markup=markup)
-        except Exception as e:
-            log.error("payment methods render: %s", e)
-
+    import itachi_pay
+    await itachi_pay.admin_menu(update)
 
 # ============================================================
 # ADMIN PANEL
@@ -509,8 +464,7 @@ async def view_admin_maintenance(update):
               style="success" if is_wa_online() else "primary")],
         [ibtn(f"UPI: {'ON' if is_upi_online() else 'OFF'}","adm_toggle_upi",emoji="💳",
               style="success" if is_upi_online() else "danger")],
-        [ibtn(f"FAMPAY: {'ON' if is_gmail_verify_enabled() else 'OFF'}","adm_gmail_toggle",emoji="📧",
-              style="success" if is_gmail_verify_enabled() else "danger")],
+        [ibtn("ITACHI PAY","itxa|menu",emoji="💳",style="primary")],
         [ibtn("BACK","admin_panel",emoji="🔙",style="primary")]]
     await send_rich_async(uid, [make_heading("🔧 MAINTENANCE", 2),
         make_paragraph("Toggle Bot & Server status")],

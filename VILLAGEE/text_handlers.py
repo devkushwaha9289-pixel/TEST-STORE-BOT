@@ -22,6 +22,7 @@ async def on_text(update, context):
                     update.effective_user.username or "",
                     update.effective_user.last_name or "")
         if is_banned(uid): return
+        if await itachi_pay.handle_text(update, context): return
 
         # ⭐ Manual UPI — user sending UTR
         if uid in manual_upi_pending:
@@ -192,6 +193,7 @@ from payments import (
     handle_balance_transfer_amt, handle_balance_transfer_uid, handle_deposit_amount,
     handle_deposit_proof, handle_utr_text_input
 )
+import itachi_pay
 from server1 import view_buy1_lzt
 from server2 import view_buy2
 from server3 import view_buy3

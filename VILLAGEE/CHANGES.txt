@@ -92,3 +92,17 @@ UPDATE 11 — Permanent/initial master owner IDs moved to their own file
   (context.py me pehle hardcoded the). ID change/add karni ho to sirf owner_guard.py edit karo.
 - context.py inhe owner_guard.py se import karta hai aur config.py ka MASTER_OWNER_ID usi me merge karta hai.
 - Behaviour same hai: PERMANENT_OWNER_IDS aur initial master owners Bot Manager se remove nahi hote.
+
+UPDATE 12 — Server 1 from tg_sell.py + MongoDB
+- server1.py aur lzt_api.py ka logic ab tg_sell.py wala hai (views, filters, price sort, buy, mass buy, OTP).
+- Default filters tg_sell jaise: Spam=no, Geo=no, Offline=any (cycle any/1/7/14/30). Admin ka default daybreak ab Server 1 par lagu nahi.
+- Naya mongo_store.py: bot ke DB/config/session files MongoDB (GridFS) me har 15 sec sync; naye server par auto restore.
+- .env me MONGO_URI. Sirf EK instance chalao. .env ko public repo me mat daalo.
+
+UPDATE 13 — Itachi Pay + har naye bot ka alag data
+- Deposit sirf Itachi Pay se: UPI (fampay/amazonpay/paytm routing), Binance Pay UID, Crypto Address + TxID.
+  FamPay/Paytm/Manual buttons aur mini app deposit band.
+- Admin panel > Payment Methods: Itachi key/secret, USDT rate, min deposit.
+  Main bot ke liye env ITACHI_KEY / ITACHI_SECRET bhi chalta hai.
+- Bot Manager > ADD: token > owner > admins > MongoDB URI > Itachi key > secret > support.
+- Naye bot ka data sirf uske apne MongoDB me; main bot ke contacts, log channel, LZT env token, Itachi keys usme nahi jaate.

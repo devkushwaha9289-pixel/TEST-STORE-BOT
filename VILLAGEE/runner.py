@@ -7,6 +7,7 @@ Per-bot Application builder and multi-bot runner.
 """
 
 import asyncio
+import mongo_store
 from miniapp_integration import cmd_app, set_bot_commands, set_menu_button
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 from telethon import TelegramClient
@@ -99,6 +100,7 @@ async def run_multi_bot():
                 if not un:
                     log.error(f"⚠️ Invalid token {token[:20]}..."); continue
                 info["username"] = un; save_bots_config(cfg)
+            if info.get("mongo_uri"): mongo_store.add_bot(un, info["mongo_uri"])
             ctx = BotContext(token, un, bot_info_owner_ids(info) or MASTER_OWNER_ID,
                              info.get("is_master", False))
             BOTS_BY_TOKEN[token] = ctx; BOTS_BY_USERNAME[un] = ctx; BOT_CONTEXTS.append(ctx)

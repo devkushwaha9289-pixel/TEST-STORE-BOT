@@ -49,5 +49,8 @@ def user_has_active_operation(uid):
                                    manual_upi_pending])
 
 def clear_user_operations(uid):
+    try:
+        import itachi_pay; itachi_pay.clear(uid)
+    except Exception: pass
     for d in [deposit_input, temp_data, waiting_proof, admin_dep_state, custom_dep_amt, waiting_utr]:
         d.pop(uid, None)

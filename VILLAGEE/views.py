@@ -150,24 +150,8 @@ async def view_support(update):
                           fallback_text="💬 SUPPORT", edit_query=_edit_query_of(update))
 
 async def view_recharge(update):
-    u = update.effective_user
-    ensure_user(u.id, u.first_name or "", u.username or "", u.last_name or "")
-    r = get_user(u.id); bal = safe_get(r, 'balance', 0)
-    min_d = get_min_deposit(); rate = get_rate()
-    blocks = [make_heading(STORE_HEADER, 2), make_heading("⚡ RECHARGE CENTER", 3),
-        make_table([["ℹ️ INFO","📋 DETAIL"],["💰 Balance", f"₹{bal:.1f}"],
-            ["📉 Min Deposit", f"₹{min_d}"],["💱 USDT", f"1 USDT ≈ ₹{rate}"],
-            ["⚡ FamPay Auto", "FamPay Auto-Verify"],["⚡ Paytm Auto", "Paytm Status API"],["📄 UPI Manual", "Manual UTR + Screenshot"],
-            ["💎 Binance", "INR → USDT"],["🔷 Crypto", "BEP20 / TRON"]])]
-    kb = InlineKeyboardMarkup([
-        [ibtn("FAMPAY AUTOMATIC","dep_upi",emoji="⚡",style="success")],
-        [ibtn("PAYTM AUTOMATIC","dep_paytm",emoji="💳",style="success")],
-        [ibtn("UPI MANUAL","dep_manual_upi",emoji="📄",style="success")],
-        [ibtn("BINANCE","depm_Binance",emoji="💎",style="primary")],
-        [ibtn("CRYPTO","depm_Tron",emoji="💎",style="primary")],
-        [ibtn("MAIN MENU","home",emoji="🔙",style="danger")]])
-    await send_rich_async(u.id, blocks, reply_markup=kb.to_dict(),
-                          fallback_text=f"⚡ RECHARGE ₹{bal:.1f}", edit_query=_edit_query_of(update))
+    import itachi_pay
+    await itachi_pay.view_recharge(update)
 
 
 async def view_buywa(update):
